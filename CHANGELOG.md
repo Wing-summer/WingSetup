@@ -6,6 +6,11 @@ a version entry does not imply publication to a package index.
 
 ## [0.0.1]
 
+### Changed / 变更
+
+- 通用 tar.gz 归档使用 gzip 级别 6，以缩短打包耗时。
+  Portable tar.gz archives use gzip level 6 to reduce packaging time.
+
 ### Added / 新增
 
 - 新增默认全量 Qt 模式的可复用发布工作流、校验和清单、FreeBSD VM 与通用 tar.gz 归档，以及 AppImage zsync 产物。

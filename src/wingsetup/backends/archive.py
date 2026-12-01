@@ -103,6 +103,6 @@ class ArchiveBackend(PackageBackend):
         if options.format == "zip":
             ctx.run(["ditto", "-c", "-k", "--sequesterRsrc", str(ctx.deploy_dir), str(path)])
         else:
-            with tarfile.open(path, 'w:gz') as stream:
+            with tarfile.open(path, 'w:gz', compresslevel=6) as stream:
                 stream.add(ctx.deploy_dir, arcname='.')
         return (artifact(ctx, path, options.format),)
