@@ -272,6 +272,25 @@ class CIReportTests(unittest.TestCase):
                     artifact, root / "complete", "WIDGETS_DEPLOY_OK", "widgets-demo.exe")
                 command.assert_called_once()
 
+    def test_macos_archives_launch_the_signed_bundle_with_cocoa(self) -> None:
+        """Require the native platform when launching each macOS archive format."""
+        module = driver()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for format_name in ("app.zip", "zip", "dmg"):
+                with self.subTest(format_name=format_name):
+                    output = root / format_name
+                    directory = output / "mounted" if format_name == "dmg" else output
+                    bundle = directory / "WidgetsDemo.app"
+                    bundle.mkdir(parents=True)
+                    artifact = Artifact(root / f"WidgetsDemo.{format_name}", format_name,
+                                        "aarch64", "fixture")
+                    with patch.object(module.os, "name", "posix"), patch.object(module, "command") as command:
+                        module.verify_archive(artifact, output, "WIDGETS_DEPLOY_OK", "widgets-demo")
+                    command.assert_any_call(["codesign", "--verify", "--deep", "--strict", str(bundle)])
+                    command.assert_any_call([str(bundle / "Contents/MacOS/widgets-demo"), "--smoke"],
+                                            marker="WIDGETS_DEPLOY_OK", platform="cocoa")
+
     def test_wayland_evidence_is_required_for_the_qt_appimage(self) -> None:
         """Reject an offscreen-only receipt when the target promises Wayland support."""
         module = driver()

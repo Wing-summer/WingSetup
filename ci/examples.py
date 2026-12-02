@@ -495,25 +495,13 @@ def verify_archive(artifact: Artifact, root: Path, marker: str, executable: str,
             command([str(root / executable), "--smoke"], marker=marker)
         else:
             command(["ditto", "-x", "-k", str(artifact.path), str(root)])
-            bundle = next(root.glob("*.app"))
-            command(["codesign", "--verify", "--deep", "--strict", str(bundle)])
-            command([str(bundle / "Contents/MacOS" / executable),
-                    "--smoke"], marker=marker)
-            if installation is not None:
-                from desktop_metadata import macos
-                macos(bundle, installation, app_id)
+            verify_macos_bundle(root, executable, marker, installation, app_id)
     elif artifact.format == "dmg":
         mount = root / "mounted"
         command(["hdiutil", "attach", "-readonly", "-nobrowse",
                 "-mountpoint", str(mount), str(artifact.path)])
         try:
-            bundle = next(mount.glob("*.app"))
-            command(["codesign", "--verify", "--deep", "--strict", str(bundle)])
-            command([str(bundle / "Contents/MacOS" / executable),
-                    "--smoke"], marker=marker)
-            if installation is not None:
-                from desktop_metadata import macos
-                macos(bundle, installation, app_id)
+            verify_macos_bundle(mount, executable, marker, installation, app_id)
         finally:
             command(["hdiutil", "detach", str(mount)])
     elif artifact.format in {"aur", "script", "tar.gz"}:
@@ -528,6 +516,29 @@ def verify_archive(artifact: Artifact, root: Path, marker: str, executable: str,
                 raise SetupError("Script recipe entry was not exported")
         else:
             command([str(root / executable)], marker=marker)
+
+
+def verify_macos_bundle(directory: Path, executable: str, marker: str,
+                        installation: Installation | None, app_id: str) -> None:
+    """Verify the signature, launch, and optional metadata of a macOS bundle.
+
+    Args:
+        directory: Archive extraction root or read-only DMG mount point.
+        executable: Entry filename inside Contents/MacOS.
+        marker: Expected success text from the packaged application.
+        installation: Expected integration metadata, if configured.
+        app_id: Expected bundle identifier for integration checks.
+
+    Raises:
+        SetupError: Signature, Cocoa launch, or requested integration checks fail.
+    """
+    bundle = next(directory.glob("*.app"))
+    command(["codesign", "--verify", "--deep", "--strict", str(bundle)])
+    command([str(bundle / "Contents/MacOS" / executable), "--smoke"],
+            marker=marker, platform="cocoa")
+    if installation is not None:
+        from desktop_metadata import macos
+        macos(bundle, installation, app_id)
 
 
 def run_case(case: ExampleCase, *, verify_installation: bool = False) -> None:

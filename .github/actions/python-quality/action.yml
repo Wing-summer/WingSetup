@@ -1,0 +1,40 @@
+# Copyright (c) 2026, wingsummer
+# SPDX-License-Identifier: BSD-3-Clause
+# See LICENSE in the project root for license information.
+
+name: Python quality checks
+description: Install one interpreter and run WingSetup's strict checks and unit tests
+inputs:
+  python-version:
+    description: Python version to verify
+    required: true
+  environment-directory:
+    description: Workspace-relative virtual environment directory
+    default: .venv-ci
+runs:
+  using: composite
+  steps:
+    - name: Select Python
+      id: python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install development dependencies locally
+      shell: bash
+      env:
+        CI_PYTHON: ${{ steps.python.outputs.python-path }}
+        CI_ENVIRONMENT_DIRECTORY: ${{ inputs.environment-directory }}
+      run: '"$CI_PYTHON" ci/environment.py --development --directory "$CI_ENVIRONMENT_DIRECTORY"'
+
+    - name: Check strict Python types
+      shell: bash
+      run: '"$WINGSETUP_PYTHON" -m pyright --pythonpath "$WINGSETUP_PYTHON"'
+
+    - name: Run unit tests and example coverage checks
+      shell: bash
+      run: '"$WINGSETUP_PYTHON" -m pytest -q'
+
+    - name: Check patch whitespace
+      shell: bash
+      run: git diff --check

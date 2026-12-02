@@ -310,7 +310,7 @@ jobs:
     name: Native / ${{ matrix.id }}
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.qt_host == 'mac' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -334,7 +334,21 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Verify Python 3.14 on macOS
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/python-quality
+        with:
+          python-version: '3.14'
+          environment-directory: .venv-ci-314
+
+      - name: Verify Python 3.11 on macOS
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: ./.github/actions/python-quality
+        with:
+          python-version: '3.11'
+
       - name: Select Python
+        if: runner.os == 'Windows'
         uses: actions/setup-python@v7
         with:
           python-version: '3.11'
@@ -353,6 +367,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Install framework locally
+        if: runner.os == 'Windows'
         uses: ./.github/actions/python-env
 
       - name: Prepare native packaging tools
@@ -394,6 +409,7 @@ jobs:
             examples/**/.wingsetup/**/commands.log
             examples/**/.wingsetup/**/failure.log
             examples/**/dist/**/installation-validation/**
+            ~/Library/Logs/DiagnosticReports/widgets-demo*.ips
           include-hidden-files: true
           if-no-files-found: ignore
 

@@ -24,7 +24,7 @@ class WidgetsHooks(ProjectHooks):
             ctx.run(["cmake", "--install", "{build}", "--prefix", "{build}/stage"])
             bundle = paths.CURRENT_BUILD_DIR / "widgets-demo.app"
             shutil.copytree(paths.CURRENT_BUILD_DIR / "stage/widgets-demo.app", bundle, dirs_exist_ok=True)
-            # Include the offscreen platform explicitly for headless archive tests.
+            # Ship offscreen as an additional platform for headless example use.
             plugins = Path(ctx.run(["qmake", "-query", "QT_INSTALL_PLUGINS"]).strip())
             destination = bundle / "Contents/PlugIns/platforms"
             destination.mkdir(parents=True, exist_ok=True)

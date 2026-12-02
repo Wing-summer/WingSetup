@@ -2,8 +2,10 @@
 
 ## 分层 / Layers
 
-- `.github/workflows/ci.yml`：Linux、Windows、macOS 的 Python 3.11/3.14 单元与 strict 检查。
-  / Unit and strict checks on Linux, Windows and macOS with Python 3.11/3.14.
+- `.github/workflows/ci.yml` 在 Linux、Windows 上运行 Python 3.11/3.14 单元与 strict 检查。
+  / Runs unit and strict checks on Linux and Windows with Python 3.11/3.14.
+- `.github/workflows/examples.yml` 执行打包矩阵，macOS 原生任务在打包前运行同样的 Python 检查。
+  / Runs the packaging matrix. Native macOS jobs run the same Python checks before packaging.
 - `action.yml`：把框架装入 .venv-ci，运行一个目标，输出包、校验文件和报告路径。
   / Install the framework in .venv-ci, run one target and return bundle/checksum/report paths.
 - `.github/workflows/package.yml`：可复用 workflow_call，分别 checkout 应用与框架，准备 Qt/MSVC，
@@ -112,15 +114,15 @@ Linux 原生打包和 Flatpak 用例分别覆盖最新 LTS Ubuntu 26.04 与最�
 LTS Ubuntu 22.04。此选择依据 [Ubuntu 生命周期](https://ubuntu.com/about/release-cycle)，
 固定 runner 标签便于审阅；LTS 支持到期或新 LTS 发布后应更新清单与矩阵。
 macOS 分别使用 `macos-26` Apple Silicon arm64 和 `macos-26-intel` x86_64 原生 runner。
-无需本地 Apple 电脑；提交后由 GitHub runner 完成打包、签名校验和归档内程序启动测试。
+每种架构只分配一个任务，依次运行 Python 3.14、3.11 检查，以及打包、签名校验和归档启动。
 
 Native Linux and Flatpak cases run on both the newest LTS, Ubuntu 26.04, and the
 oldest LTS under standard support, Ubuntu 22.04, following the
 [Ubuntu lifecycle](https://ubuntu.com/about/release-cycle). Explicit runner labels
 make the policy reviewable; update the manifest and matrices when support expires
 or a new LTS arrives. macOS uses separate native `macos-26` Apple Silicon arm64 and
-`macos-26-intel` x86_64 runners. A local Apple computer is unnecessary: GitHub runners
-perform packaging, signature checks, and launches from the archives after submission.
+`macos-26-intel` x86_64 runners. One job per architecture runs the Python 3.14 and
+3.11 checks, then packages, verifies signatures, and launches from the archives.
 
 Linux Qt 示例使用各 Ubuntu 仓库的 Qt 开发包、Linguist、SVG 和 Wayland 模块，
 不向 Ubuntu 22.04 注入新 glibc 基线的 Qt 官方二进制。参见
@@ -158,14 +160,16 @@ built-in backends, then publishes the planned coverage table. See [.github/READM
 | Linux riscv64 / QEMU | Ubuntu 26.04 用户空间：basic deb/RPM、Qt Widgets RPM / Ubuntu 26.04 userspace: basic deb/RPM, Qt Widgets RPM |
 
 每个包都检查 SHA-256 和 sidecar；可启动载荷从生成包解出后运行，AppImage 使用无 FUSE
-启动，Flatpak 从构建树运行且不安装。macOS 的 ZIP 用 ditto 保留链接，DMG 只读挂载。
+启动，Flatpak 从构建树运行且不安装。macOS 的 ZIP 用 ditto 保留链接，DMG 只读挂载，
+两者都通过原生 Cocoa 平台启动，并检查退出状态。
 Windows Inno 除 ZIP 启动外，通过显式入口验证安装、升级、卸载；执行记录必须包含三项结果。
 AUR 只验证配方及 .SRCINFO，不抓取模板仓库或编译 .pkg.tar.zst。
 
 Each artifact is checked against SHA-256 and its sidecar. Launchable payloads run
 after extraction; AppImage uses FUSE-free launching and Flatpak runs from its build
 tree without installation. macOS ZIP extraction preserves links with ditto and
-DMGs mount read-only. Windows Inno additionally uses an explicit install/upgrade/uninstall acceptance entry;
+DMGs mount read-only. Both launch through the native Cocoa platform and must exit
+successfully. Windows Inno additionally uses an explicit install/upgrade/uninstall acceptance entry;
 receipts must include all three results as well as ZIP launch evidence.
 AUR checks recipe contents and .SRCINFO without fetching template repositories
 or building .pkg.tar.zst packages.
@@ -180,12 +184,13 @@ libraries. Each target emits validation.json recording completed checks. Develop
 ID signing, notarization, and universal2 are outside the public
 CI execution matrix.
 
-Python 环境准备统一为 `ci/environment.py`，包依赖只安装在 `.venv-ci`。Linux 工具由
+Python 环境由 `ci/environment.py` 准备。默认使用 `.venv-ci`，macOS 的 Python 3.14 检查
+使用独立的 `.venv-ci-314`。Linux 工具由
 `ci/tools.json` 中列出的上游地址下载到 `.tools/ci`，每次准备时刷新。本地可执行
 `python ci/prepare.py linux --tools-only`，不会安装系统依赖。
 
-`ci/environment.py` centralizes Python setup with dependencies confined to
-`.venv-ci`. Each Linux tool preparation downloads fresh copies into `.tools/ci`
+`ci/environment.py` prepares `.venv-ci` by default. macOS Python 3.14 checks use a
+separate `.venv-ci-314`. Each Linux tool preparation downloads fresh copies into `.tools/ci`
 from the upstream URLs in `ci/tools.json`. Locally, `python ci/prepare.py linux --tools-only` prepares downloads
 without installing system dependencies.
 

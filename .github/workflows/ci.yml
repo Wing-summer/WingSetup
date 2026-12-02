@@ -25,29 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.11', '3.14']
-        os: [ubuntu-22.04, ubuntu-26.04, windows-latest, macos-26, macos-26-intel]
-    defaults:
-      run:
-        shell: bash
+        os: [ubuntu-22.04, ubuntu-26.04, windows-latest]
     steps:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Select Python
-        uses: actions/setup-python@v7
+      - name: Verify Python ${{ matrix.python }}
+        uses: ./.github/actions/python-quality
         with:
           python-version: ${{ matrix.python }}
-
-      - name: Install development dependencies locally
-        uses: ./.github/actions/python-env
-        with:
-          development: 'true'
-
-      - name: Check strict Python types
-        run: '"$WINGSETUP_PYTHON" -m pyright'
-
-      - name: Run unit tests and example coverage checks
-        run: '"$WINGSETUP_PYTHON" -m pytest -q'
-
-      - name: Check patch whitespace
-        run: git diff --check

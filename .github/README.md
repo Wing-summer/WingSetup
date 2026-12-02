@@ -2,10 +2,11 @@
 
 | 文件 / File | 职责 / Responsibility |
 | --- | --- |
-| `workflows/ci.yml` | Python 3.11/3.14 的跨平台 strict 与单元测试 / Cross-platform strict checks and unit tests on Python 3.11/3.14 |
-| `workflows/examples.yml` | 显式列出全部矩阵用例，执行真实打包与汇总检查 / Explicit matrices for real packaging and complete-result verification |
+| `workflows/ci.yml` | Linux、Windows 的 Python 3.11/3.14 strict 与单元测试 / Linux and Windows strict checks and unit tests on Python 3.11/3.14 |
+| `workflows/examples.yml` | 执行完整打包矩阵与汇总检查，macOS 原生任务也运行 Python 检查 / Runs the full packaging matrix and receipt checks, with Python checks in native macOS jobs |
 | `workflows/package.yml` | 供外部应用调用的显式参数化打包入口 / Explicitly parameterized reusable packaging for external applications |
 | `actions/python-env/action.yml` | 本仓库 CI 的虚拟环境准备 / Repository CI virtual-environment preparation |
+| `actions/python-quality/action.yml` | 三平台共用的 Python strict 与单元测试步骤 / Shared Python strict checks and unit tests across all three platforms |
 | `../action.yml` | 外部应用可复用的单目标打包 Action / Reusable single-target packaging action for applications |
 
 每个工作流使用有含义的 job/step 名称；系统依赖准备、构建与验证逻辑分别位于

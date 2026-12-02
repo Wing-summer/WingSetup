@@ -24,9 +24,11 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--development", action="store_true")
+    parser.add_argument("--directory", type=Path, default=Path(".venv-ci"),
+                        help="Virtual environment directory relative to the checkout")
     arguments = parser.parse_args()
     root = Path(os.environ.get("WINGSETUP_ROOT", Path(__file__).resolve().parents[1])).resolve()
-    directory = root / ".venv-ci"
+    directory = root / arguments.directory
     subprocess.run([sys.executable, "-m", "venv", str(directory)], check=True)
     bin_dir = directory / ("Scripts" if os.name == "nt" else "bin")
     python = bin_dir / ("python.exe" if os.name == "nt" else "python")
