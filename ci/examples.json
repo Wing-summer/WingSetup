@@ -180,7 +180,7 @@
     "config": "examples/qtwidgets/package.yml",
     "target": "macos",
     "group": "native",
-    "runner": "macos-15",
+    "runner": "macos-26",
     "qt": true
   },
   {
@@ -188,7 +188,7 @@
     "config": "examples/qtwidgets/package.yml",
     "target": "macos-intel",
     "group": "native",
-    "runner": "macos-15-intel",
+    "runner": "macos-26-intel",
     "qt": true
   },
   {

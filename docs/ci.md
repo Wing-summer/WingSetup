@@ -79,12 +79,12 @@ pin reviewed commit SHAs.
 ## runner、权限与凭据 / Runners, permissions and credentials
 
 原生打包必须选择对应 OS；Linux 上的模拟命令测试不等于 Windows/macOS 构建。
-macos-latest 当前是 arm64；Intel 可显式选择 macos-15-intel 或 macos-26-intel，
+macos-latest 当前是 arm64；Intel 可显式选择 macos-26-intel，
 不能仅凭 latest 假定架构。参见 [GitHub runner 表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
 
 Native packaging requires the corresponding OS. Mocked commands on Linux do not
 validate Windows/macOS builds. macos-latest currently denotes arm64; Intel can use
-explicit macos-15-intel or macos-26-intel labels. Do not infer architecture from
+explicit macos-26-intel labels. Do not infer architecture from
 latest alone. See [GitHub's runner table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 默认权限 contents: read，不自动发布 release 或推送 AUR；安装器只在显式 Windows 示例验收中执行。带签名凭据的 job
@@ -111,15 +111,15 @@ executable trees does not guarantee that downloaded files retain permissions.
 Linux 原生打包和 Flatpak 用例分别覆盖最新 LTS Ubuntu 26.04 与最老仍受标准支持的
 LTS Ubuntu 22.04。此选择依据 [Ubuntu 生命周期](https://ubuntu.com/about/release-cycle)，
 固定 runner 标签便于审阅；LTS 支持到期或新 LTS 发布后应更新清单与矩阵。
-macOS 分别使用 `macos-15` Apple Silicon arm64 和 `macos-15-intel` x86_64 原生 runner。
+macOS 分别使用 `macos-26` Apple Silicon arm64 和 `macos-26-intel` x86_64 原生 runner。
 无需本地 Apple 电脑；提交后由 GitHub runner 完成打包、签名校验和归档内程序启动测试。
 
 Native Linux and Flatpak cases run on both the newest LTS, Ubuntu 26.04, and the
 oldest LTS under standard support, Ubuntu 22.04, following the
 [Ubuntu lifecycle](https://ubuntu.com/about/release-cycle). Explicit runner labels
 make the policy reviewable; update the manifest and matrices when support expires
-or a new LTS arrives. macOS uses separate native `macos-15` Apple Silicon arm64 and
-`macos-15-intel` x86_64 runners. A local Apple computer is unnecessary: GitHub runners
+or a new LTS arrives. macOS uses separate native `macos-26` Apple Silicon arm64 and
+`macos-26-intel` x86_64 runners. A local Apple computer is unnecessary: GitHub runners
 perform packaging, signature checks, and launches from the archives after submission.
 
 Linux Qt 示例使用各 Ubuntu 仓库的 Qt 开发包、Linguist、SVG 和 Wayland 模块，

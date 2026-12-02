@@ -112,14 +112,14 @@ builds:
     prepare: [[python, mkinstaller/prepare.py, windows, arm64]]
     qt_prepare: [[python, mkinstaller/prepare.py, qt, arm64]]
   macos-universal:
-    runner: macos-15
+    runner: macos-26
     config: mkinstaller/macos.yml
     targets: [macos]
     qt_version: '6.8.3'
     qt_modules: qtsvg
     qt_prepare: [[python, mkinstaller/prepare.py, qt, universal2]]
   macos-cli-universal:
-    runner: macos-15
+    runner: macos-26
     config: mkinstaller/macos-cli.yml
     targets: [cli]
     qt_version: '6.8.3'

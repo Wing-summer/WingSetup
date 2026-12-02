@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import Mapping
 from unittest.mock import patch
 
-import yaml
-
 from wingsetup import BuildContext, CommandRunner, SetupError
 from wingsetup.config import load_config
 from wingsetup.install_config import arguments, merge_installation
@@ -66,7 +64,8 @@ class InstallationTests(unittest.TestCase):
         if shared is not None:
             data["installation"] = shared
         path = self.root / "package.yml"
-        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        # JSON is a YAML subset, so this still exercises the configuration loader.
+        path.write_text(json.dumps(data), encoding="utf-8")
         config = load_config(path)
         ctx = BuildContext(config, config.targets[0], self.root / "work", self.root / "build", self.root / "stage", CommandRunner())
         ctx.work.mkdir(exist_ok=True)

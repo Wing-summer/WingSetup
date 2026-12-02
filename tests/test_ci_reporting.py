@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import io
+import shlex
 import subprocess
 import zipfile
 import os
@@ -66,7 +67,7 @@ class CIReportTests(unittest.TestCase):
     """Exercise visible matrix completeness and fail-closed result aggregation."""
 
     def test_linux_tools_refresh_rolling_downloads(self) -> None:
-        """Accept updated upstream contents and execute the refreshed AppImage."""
+        """Accept updated upstream contents and point the wrapper at the refreshed AppRun."""
         spec = importlib.util.spec_from_file_location("ci_prepare_refresh", ROOT / "ci/prepare.py")
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -100,7 +101,7 @@ class CIReportTests(unittest.TestCase):
             self.assertEqual((tools / name).read_bytes(), b"new LinuxDeploy")
             self.assertEqual(extracted.read_bytes(), b"new LinuxDeploy")
             wrapper = (tools / "bin/linuxdeploy").read_text(encoding="utf-8")
-            self.assertIn(f"{name}.unpacked/squashfs-root/AppRun", wrapper)
+            self.assertEqual(shlex.split(wrapper, comments=True), ["exec", str(extracted), "$@"])
 
     def test_linux_qt_provisioning_uses_release_specific_svg_packages(self) -> None:
         """Require graphics development files and release-specific SVG packages."""

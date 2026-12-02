@@ -64,11 +64,11 @@ Inno checks both ZIP launches and explicit install/upgrade/uninstall acceptance.
 installation or source compilation.
 
 Linux 与 Flatpak 的每个目标分别在 Ubuntu 22.04、26.04 执行，产物及记录名称互不覆盖。
-macOS arm64 (`macos-15`) 与 Intel (`macos-15-intel`) 分别打包和启动全部三种归档格式。
+macOS arm64 (`macos-26`) 与 Intel (`macos-26-intel`) 分别打包和启动全部三种归档格式。
 Qt AppImage 两个 LTS 用例均须通过 offscreen 与私有 Weston Wayland 启动。
 
 Every Linux and Flatpak target runs on Ubuntu 22.04 and 26.04, with distinct artifact
-and receipt names. Separate macOS arm64 (`macos-15`) and Intel (`macos-15-intel`) jobs
+and receipt names. Separate macOS arm64 (`macos-26`) and Intel (`macos-26-intel`) jobs
 package and launch all three archive formats. Both Qt AppImage LTS cases require
 offscreen and private Weston Wayland launches.
 

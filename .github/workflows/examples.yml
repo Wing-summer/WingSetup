@@ -320,11 +320,11 @@ jobs:
             qt_host: windows
             qt_arch: win64_msvc2022_64
           - id: qt-macos
-            runner: macos-15
+            runner: macos-26
             qt_host: mac
             qt_arch: clang_64
           - id: qt-macos-intel
-            runner: macos-15-intel
+            runner: macos-26-intel
             qt_host: mac
             qt_arch: clang_64
     defaults:
