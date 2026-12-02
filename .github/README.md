@@ -9,11 +9,11 @@
 | `../action.yml` | 外部应用可复用的单目标打包 Action / Reusable single-target packaging action for applications |
 
 每个工作流使用有含义的 job/step 名称；系统依赖准备、构建与验证逻辑分别位于
-`ci/prepare.py`、`ci/examples.py`，避免在 YAML 中嵌入长脚本。工具缓存按 SHA-256 锁文件隔离。
+`ci/prepare.py`、`ci/examples.py`，避免在 YAML 中嵌入长脚本。Linux 打包工具每次从上游下载。
 
 Workflows use descriptive job and step names. System provisioning and build/verification
 logic live in `ci/prepare.py` and `ci/examples.py`, keeping long scripts out of YAML.
-Tool caches are separated by the SHA-256 lock file.
+Linux packaging tools are downloaded from upstream on every run.
 
 示例仅在显式 Windows 临时 runner 入口执行 Inno 安装/升级/卸载，不发布 release 或推送 AUR，不使用 Apple 凭据。新增示例目标或
 后端时必须更新覆盖清单；遗漏会在 plan job 和单元测试中失败。原生运行结果以对应 runner

@@ -181,12 +181,12 @@ ID signing, notarization, and universal2 are outside the public
 CI execution matrix.
 
 Python 环境准备统一为 `ci/environment.py`，包依赖只安装在 `.venv-ci`。Linux 工具由
-`ci/tools.lock.json` 校验后放入 `.tools/ci`，本地可执行
+`ci/tools.json` 中列出的上游地址下载到 `.tools/ci`，每次准备时刷新。本地可执行
 `python ci/prepare.py linux --tools-only`，不会安装系统依赖。
 
 `ci/environment.py` centralizes Python setup with dependencies confined to
-`.venv-ci`. Linux tools are verified against `ci/tools.lock.json` and stored in
-`.tools/ci`. Locally, `python ci/prepare.py linux --tools-only` prepares downloads
+`.venv-ci`. Each Linux tool preparation downloads fresh copies into `.tools/ci`
+from the upstream URLs in `ci/tools.json`. Locally, `python ci/prepare.py linux --tools-only` prepares downloads
 without installing system dependencies.
 
 ## 最终验收检查 / Final acceptance check

@@ -113,12 +113,6 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Restore verified packaging tools
-        uses: actions/cache@v5
-        with:
-          path: .tools/ci
-          key: example-tools-${{ matrix.runner }}-x64-${{ hashFiles('ci/tools.lock.json') }}
-
       - name: Install framework locally
         uses: ./.github/actions/python-env
 

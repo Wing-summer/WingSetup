@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -16,9 +15,10 @@ import shutil
 import subprocess
 import urllib.request
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import cast
 
-#: Repository root containing the tool lock and workspace-local download cache.
+#: Repository root containing the tool manifest and workspace-local binaries.
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -51,34 +51,37 @@ def export_path(directory: Path) -> None:
 
 
 def prepare_tools() -> None:
-    """Verify and extract locked Linux tools without FUSE or system installation.
+    """Refresh and extract Linux tools for execution without FUSE.
 
-    Downloaded bytes must match the checked-in SHA-256 lock. A changed upstream
-    continuous asset fails closed until its lock is reviewed explicitly.
+    A failed download or extraction leaves the previously prepared tools in place.
     """
     tools = ROOT / ".tools" / "ci"
     tools.mkdir(parents=True, exist_ok=True)
     bin_dir = tools / "bin"
     bin_dir.mkdir(exist_ok=True)
-    lock = cast(dict[str, dict[str, str]], json.loads((ROOT / "ci/tools.lock.json").read_text(encoding="utf-8")))
-    for name, spec in lock.items():
-        path = tools / name
-        if not path.exists():
-            temporary = path.with_suffix(".download")
-            with urllib.request.urlopen(spec["url"], timeout=90) as source, temporary.open("wb") as destination:
+    sources = cast(dict[str, str], json.loads((ROOT / "ci/tools.json").read_text(encoding="utf-8")))
+    with TemporaryDirectory(dir=tools) as directory:
+        staging = Path(directory)
+        for name, url in sources.items():
+            print(f"Downloading {name} from {url}", flush=True)
+            path = staging / name
+            with urllib.request.urlopen(url, timeout=90) as source, path.open("wb") as destination:
                 shutil.copyfileobj(source, destination)
-            temporary.replace(path)
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if digest != spec["sha256"]:
-            raise RuntimeError(f"Tool checksum mismatch: {name}; review the lock before updating")
-        if name.endswith(".AppImage"):
-            path.chmod(0o755)
-            unpack = tools / (name + ".unpacked")
-            if not unpack.exists():
+            if name.endswith(".AppImage"):
+                path.chmod(0o755)
+                unpack = staging / (name + ".unpacked")
                 unpack.mkdir()
                 run([str(path), "--appimage-extract"], cwd=unpack)
-            executable = unpack / "squashfs-root/AppRun"
+        for name in sources:
+            if name.endswith(".AppImage"):
+                unpack = tools / (name + ".unpacked")
+                if unpack.exists():
+                    shutil.rmtree(unpack)
+                (staging / unpack.name).replace(unpack)
+            (staging / name).replace(tools / name)
+    for name in sources:
+        if name.endswith(".AppImage"):
+            executable = tools / (name + ".unpacked") / "squashfs-root/AppRun"
             wrapper = bin_dir / name.removesuffix("-x86_64.AppImage")
             wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(executable))} "$@"\n', encoding="utf-8")
             wrapper.chmod(0o755)

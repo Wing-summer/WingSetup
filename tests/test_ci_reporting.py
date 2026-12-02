@@ -65,6 +65,43 @@ def success_receipts(module: ModuleType, directory: Path) -> None:
 class CIReportTests(unittest.TestCase):
     """Exercise visible matrix completeness and fail-closed result aggregation."""
 
+    def test_linux_tools_refresh_rolling_downloads(self) -> None:
+        """Accept updated upstream contents and execute the refreshed AppImage."""
+        spec = importlib.util.spec_from_file_location("ci_prepare_refresh", ROOT / "ci/prepare.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / ".tools/ci"
+            tools.mkdir(parents=True)
+            name = "linuxdeploy-x86_64.AppImage"
+            (tools / name).write_bytes(b"old LinuxDeploy")
+            extracted = tools / (name + ".unpacked") / "squashfs-root/AppRun"
+            extracted.parent.mkdir(parents=True)
+            extracted.write_bytes(b"old AppRun")
+            (root / "ci").mkdir()
+            upstream = {name: "https://example.invalid/linuxdeploy",
+                        "makeself.sh": "https://example.invalid/makeself"}
+            (root / "ci/tools.json").write_text(json.dumps(upstream), encoding="utf-8")
+            def extract(arguments: list[str], cwd: Path) -> None:
+                """Create an AppRun fixture containing the archive's downloaded bytes."""
+                self.assertEqual(arguments[1:], ["--appimage-extract"])
+                entry = cwd / "squashfs-root/AppRun"
+                entry.parent.mkdir()
+                entry.write_bytes(Path(arguments[0]).read_bytes())
+
+            with patch.object(module, "ROOT", root), patch.object(module, "export_path"), \
+                    patch.object(module, "run", side_effect=extract), \
+                    patch("urllib.request.urlopen", side_effect=[io.BytesIO(b"new LinuxDeploy"),
+                                                                 io.BytesIO(b"Makeself")]) as download:
+                module.prepare_tools()
+            self.assertEqual(download.call_count, 2)
+            self.assertEqual((tools / name).read_bytes(), b"new LinuxDeploy")
+            self.assertEqual(extracted.read_bytes(), b"new LinuxDeploy")
+            wrapper = (tools / "bin/linuxdeploy").read_text(encoding="utf-8")
+            self.assertIn(f"{name}.unpacked/squashfs-root/AppRun", wrapper)
+
     def test_linux_qt_provisioning_uses_release_specific_svg_packages(self) -> None:
         """Require graphics development files and release-specific SVG packages."""
         spec = importlib.util.spec_from_file_location("ci_prepare_driver", ROOT / "ci/prepare.py")
