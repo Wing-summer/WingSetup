@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import os
 import json
+import platform
 import plistlib
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from ..core import BuildContext, PackageBackend, ProjectHooks, artifact, deploy_resources
+from ..core import BuildContext, PackageBackend, ProjectHooks, artifact, deploy_resources, tool_missing
 from ..installation import apply_installation
 from ..model import Artifact, BackendOptions, SetupError
 from ..platforms import normalize_arch
 from ..validation import ConfigPaths, fields, strings, mapping
 from .native import native_check, output_path, relative_path
+from .macos_cross import create_dmg, deploy_qt
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,10 @@ class MacOSOptions(BackendOptions):
     notary_profile_env: str = ""
     #: Additional macdeployqt flags such as -no-plugins or -no-strip.
     qt_args: tuple[str, ...] = ()
+    #: Target Qt installation used for Linux-hosted deployment.
+    qt_sdk: Path | None = None
+    #: Bundle-relative plugin paths to copy from the target Qt installation.
+    qt_plugins: tuple[str, ...] = ()
 
 
 def parse_options(data: dict[str, object], paths: ConfigPaths) -> MacOSOptions:
@@ -56,7 +62,7 @@ def parse_options(data: dict[str, object], paths: ConfigPaths) -> MacOSOptions:
         SetupError: An option is unknown, has an invalid type, or violates backend
             constraints.
     """
-    fields(data, "formats macdeployqt extra_executables sign_identity_env notary_profile_env qt_args", "macos")
+    fields(data, "formats macdeployqt extra_executables sign_identity_env notary_profile_env qt_args qt_sdk qt_plugins", "macos")
     formats = strings(data.get("formats", ["zip", "dmg"]), "formats")
     if not formats or len(set(formats)) != len(formats) or set(formats) - {"app", "zip", "dmg"}:
         raise SetupError("macOS formats must be a unique nonempty subset of app, zip, dmg")
@@ -68,9 +74,15 @@ def parse_options(data: dict[str, object], paths: ConfigPaths) -> MacOSOptions:
     managed = ("-codesign", "-sign-for-notarization", "-no-codesign", "-executable", "-dmg")
     if any(value.split("=", 1)[0] in managed for value in qt_args):
         raise SetupError("macos.qt_args cannot override managed signing, executables, or output formats")
+    qt_sdk = paths.resolve(data["qt_sdk"], "macos.qt_sdk") if "qt_sdk" in data else None
+    qt_plugins = tuple(relative_path(value) for value in strings(data.get("qt_plugins", []), "qt_plugins"))
+    if qt_sdk is not None and (sign or notary or qt_args or "macdeployqt" in data):
+        raise SetupError("macos.qt_sdk selects Linux deployment with ad-hoc signing and explicit plugins")
+    if qt_plugins and qt_sdk is None:
+        raise SetupError("macos.qt_plugins requires qt_sdk")
     return MacOSOptions(formats, paths.tool(data.get("macdeployqt", "macdeployqt"), "macdeployqt"),
                         tuple(relative_path(value) for value in strings(data.get("extra_executables", []), "extra_executables")),
-                        sign, notary, qt_args)
+                        sign, notary, qt_args, qt_sdk, qt_plugins)
 
 
 def credential(name: str) -> str:
@@ -95,7 +107,7 @@ def credential(name: str) -> str:
 
 
 class MacOSBackend(PackageBackend):
-    """Use Qt/Apple deployment tools on macOS; credentials stay in the CI keychain."""
+    """Deploy macOS bundles using Apple tools or an explicit Linux target SDK."""
 
     def check(self, ctx: BuildContext) -> tuple[str, ...]:
         """Report unmet packaging requirements.
@@ -111,6 +123,18 @@ class MacOSBackend(PackageBackend):
         """
         opts = ctx.target.options
         assert isinstance(opts, MacOSOptions)
+        if opts.qt_sdk is not None:
+            errors: list[str] = []
+            if platform.system() != "Linux":
+                errors.append("Linux host required for macos.qt_sdk deployment")
+            if not (ctx.resolve_path(opts.qt_sdk) / "lib").is_dir():
+                errors.append(f"Missing macOS Qt libraries in {opts.qt_sdk}")
+            tools = ["llvm-lipo", "llvm-otool", "llvm-objdump", "llvm-install-name-tool", "rcodesign", "bsdtar"]
+            if "dmg" in opts.formats:
+                tools.extend(("mkfs.hfsplus", "hfsplus", "dmg"))
+            for tool in tools:
+                errors.extend(tool_missing(tool))
+            return tuple(errors)
         tools = [opts.macdeployqt, "lipo", "ditto", "codesign"]
         if "dmg" in opts.formats:
             tools.append("hdiutil")
@@ -154,16 +178,24 @@ class MacOSBackend(PackageBackend):
         info = cast(dict[str, object], plistlib.loads((bundle / "Contents/Info.plist").read_bytes()))
         if info.get("CFBundleIdentifier") != ctx.config.application.id or info.get("CFBundleExecutable") != ctx.executable_name:
             raise SetupError("Bundle identity or executable does not match configuration")
-        architectures = ctx.run(["lipo", "-archs", str(ctx.app_dir / ctx.executable_name)]).split()
+        entry = ctx.app_dir / ctx.executable_name
+        lipo = "llvm-lipo" if opts.qt_sdk is not None else "lipo"
+        architectures = ctx.run([lipo, "-archs", str(entry)]).split()
         required = {"x86_64", "aarch64"} if ctx.target.arch == "universal2" else {ctx.target.arch}
         if not required.issubset({normalize_arch(value) for value in architectures}):
             raise SetupError("Mach-O architectures do not match the target")
-        args = [opts.macdeployqt, str(bundle), "-always-overwrite", *opts.qt_args]
+        extra_code: list[Path] = []
         for name in opts.extra_executables:
             path = bundle / name
             if not path.is_file() or not path.resolve().is_relative_to(bundle.resolve()):
                 raise SetupError(f"Missing or unsafe extra executable: {name}")
-            args.append(f"-executable={path}")
+            extra_code.append(path)
+        if opts.qt_sdk is not None:
+            deploy_qt(bundle, entry, ctx.resolve_path(opts.qt_sdk), opts.qt_plugins,
+                      tuple(extra_code), ctx.run)
+            return
+        args = [opts.macdeployqt, str(bundle), "-always-overwrite", *opts.qt_args,
+                *(f"-executable={path}" for path in extra_code)]
         if opts.sign_identity_env:
             identity = credential(opts.sign_identity_env)
             if opts.notary_profile_env and identity == "-":
@@ -188,6 +220,24 @@ class MacOSBackend(PackageBackend):
         assert isinstance(opts, MacOSOptions)
         bundle = ctx.layout.bundle
         assert bundle is not None
+        if opts.qt_sdk is not None:
+            ctx.run(["rcodesign", "--config-file", "/dev/null", "sign", str(bundle)])
+            if not (bundle / "Contents/_CodeSignature/CodeResources").is_file():
+                raise SetupError(f"Missing bundle signature resources: {bundle}")
+            result: list[Artifact] = []
+            for format_name in opts.formats:
+                suffix = "app.zip" if format_name == "app" else format_name
+                output = output_path(ctx, suffix)
+                if format_name == "dmg":
+                    folder = ctx.work / "dmg-root"
+                    folder.mkdir()
+                    shutil.copytree(bundle, folder / bundle.name, symlinks=True)
+                    (folder / "Applications").symlink_to("/Applications", target_is_directory=True)
+                    create_dmg(folder, output, ctx.config.application.name, ctx.run)
+                else:
+                    ctx.run(["bsdtar", "-a", "-cf", str(output), "-C", str(bundle.parent), bundle.name])
+                result.append(artifact(ctx, output, suffix))
+            return tuple(result)
         # Qt may not identify custom plugin extensions; sign them before the bundle.
         identity = credential(opts.sign_identity_env) if opts.sign_identity_env else "-"
         signing = ["codesign", "--force", "--sign", identity]

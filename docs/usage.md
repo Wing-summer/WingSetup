@@ -204,7 +204,7 @@ wingsetup run -c examples/basic/extended.yml --target aur-release --target scrip
 | --- | --- |
 | deb | package_name、maintainer、depends、section、revision、control_files |
 | inno | formats（inno/zip）、windeployqt、iscc、script、qt_args |
-| macos | formats（app/zip/dmg）、macdeployqt、extra_executables、sign_identity_env、notary_profile_env |
+| macos | formats（app/zip/dmg）、macdeployqt、extra_executables、sign_identity_env、notary_profile_env、qt_sdk、qt_plugins |
 | aur | recipe（包含 PKGBUILD 的目录 / directory containing PKGBUILD）、generate_srcinfo（默认 true / defaults to true） |
 | makeself | payload、startup、tool、suffix（run/sh）、interpreter（sh/bash，默认 sh / defaults to sh） |
 | script | recipe、entry（默认 install.sh / defaults to install.sh） |
@@ -218,6 +218,17 @@ Inno project templates support @PAYLOAD@, @APP_ID@, @APP_NAME@, @VERSION@ and
 @EXECUTABLE@. macOS extra_executables are relative to the .app root; other paths
 are relative to YAML. Missing signing variables fail instead of silently emitting
 an unsigned package.
+
+在 Linux 上用 `qt_sdk` 选择 macOS 目标 Qt 安装目录，使用 `qt_plugins`
+列出相对于该安装目录 `plugins/` 的插件。构建阶段须提供目标架构的
+`.app`，WingSetup 会收集 Qt 框架、验证依赖、做临时签名，并用 HFS+
+工具生成 DMG。macOS 主机可继续用原生的部署、签名和公证配置。
+
+On Linux, set `qt_sdk` to the target macOS Qt installation and list plugins
+relative to its `plugins/` directory in `qt_plugins`. The build stage supplies
+a target-architecture `.app`. WingSetup collects the Qt frameworks, checks
+dependencies, ad-hoc signs the bundle, and uses HFS+ tools for DMG output.
+On macOS, the native deploy, signing and notarization options are available.
 
 资源 relative_to 还支持 resources、libraries、plugins，含义见[布局表](architecture.md)。
 每次运行的 artifacts.json 区分 package 与 recipe；CI 集成见 [ci.md](ci.md)。

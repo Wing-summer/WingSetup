@@ -179,16 +179,16 @@
     "id": "qt-macos",
     "config": "examples/qtwidgets/package.yml",
     "target": "macos",
-    "group": "native",
-    "runner": "macos-26",
+    "group": "macos-cross",
+    "runner": "ubuntu-26.04",
     "qt": true
   },
   {
     "id": "qt-macos-intel",
     "config": "examples/qtwidgets/package.yml",
     "target": "macos-intel",
-    "group": "native",
-    "runner": "macos-26-intel",
+    "group": "macos-cross",
+    "runner": "ubuntu-26.04",
     "qt": true
   },
   {

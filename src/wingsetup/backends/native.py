@@ -15,22 +15,29 @@ from ..model import SetupError
 from ..platforms import normalize_arch
 
 
-def native_check(ctx: BuildContext, system: str, tools: tuple[str, ...]) -> tuple[str, ...]:
+def native_check(ctx: BuildContext, system: str, tools: tuple[str, ...],
+                 *, linux_cross: bool = False) -> tuple[str, ...]:
     """Report native host, architecture, source directory, and tool requirements.
 
     Args:
         ctx: Target-local configuration, paths, and command execution services.
         system: Required native host platform name.
         tools: Executable names or paths required on the native host.
+        linux_cross: Allow Linux to assemble a Darwin payload.
 
     Returns:
         Unmet requirements as messages; an empty tuple means all checked requirements
         are satisfied.
     """
     errors: list[str] = []
-    if platform.system() != system:
-        errors.append(f"{system} host required (current: {platform.system()})")
-    if ctx.target.arch != "universal2" and normalize_arch(platform.machine()) != ctx.target.arch:
+    host = platform.system()
+    cross_host = linux_cross and host == "Linux" and system == "Darwin"
+    if host != system and not cross_host:
+        errors.append(f"{system} host required (current: {host})")
+    host_arch = normalize_arch(platform.machine())
+    mac_arches = {"aarch64", "x86_64"}
+    mac_cross_build = system == "Darwin" and host_arch in mac_arches and ctx.target.arch in mac_arches
+    if ctx.target.arch != "universal2" and host_arch != ctx.target.arch and not (mac_cross_build or cross_host):
         errors.append(f"Native {ctx.target.arch} toolchain required")
     if not ctx.source_dir.is_dir():
         errors.append(f"Source directory: {ctx.source_dir}")

@@ -20,7 +20,8 @@ qt_add_translation(QM_FILES demo_zh_CN.ts)
 add_custom_target(translations ALL DEPENDS ${QM_FILES})
 if(APPLE)
     set_target_properties(widgets-demo PROPERTIES MACOSX_BUNDLE TRUE
-        MACOSX_BUNDLE_GUI_IDENTIFIER org.example.Widgets)
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.example.Widgets
+        INSTALL_RPATH "@executable_path/../Frameworks")
     set(APP_LOCATION "widgets-demo.app/Contents/MacOS")
     set(LIB_LOCATION "widgets-demo.app/Contents/Frameworks")
     set(RESOURCE_LOCATION "widgets-demo.app/Contents/Resources")

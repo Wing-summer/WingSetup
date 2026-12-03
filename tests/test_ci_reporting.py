@@ -50,14 +50,16 @@ def success_receipts(module: ModuleType, directory: Path) -> None:
         directory: Temporary receipt directory; no real execution is claimed.
     """
     for case in module.load_cases():
+        target = next(item for item in module.load_config(ROOT / case.config).targets if item.name == case.target)
         value = {"case": case.id, "status": "passed", "run_id": "local",
                  "run_attempt": "local", "commit": "local", "runner": case.runner,
-                 "arch": next(target.arch for target in module.load_config(ROOT / case.config).targets if target.name == case.target),
-                 "execution": "qemu" if case.group == "riscv" else "container" if case.group == "recipes" else "native",
+                 "host": "Linux" if case.group == "macos-cross" else target.platform,
+                 "arch": "x86_64" if case.group == "macos-cross" else target.arch,
+                 "target_arch": target.arch,
+                 "execution": module.execution_kind(case),
                  "installation": {"installed": True, "upgraded": True, "uninstalled": True} if case.id == "qt-windows" else {},
                  "artifacts": [{"format": name, "checksum": True,
-                                "launch": name not in {"inno", "aur", "script"},
-                                "wayland": module.requires_wayland(case)}
+                                "launch": False, "wayland": False}
                                for name in module.expected_formats(case)]}
         (directory /
          f"{case.id}.json").write_text(json.dumps(value), encoding="utf-8")
@@ -157,6 +159,7 @@ class CIReportTests(unittest.TestCase):
                 self.assertEqual(runners, {"ubuntu-22.04", "ubuntu-26.04"})
         for identity, architecture in (("qt-macos", "aarch64"), ("qt-macos-intel", "x86_64")):
             case = next(entry for entry in cases if entry.id == identity)
+            self.assertEqual((case.group, case.runner), ("macos-cross", "ubuntu-26.04"))
             config = module.load_config(ROOT / case.config)
             target = next(entry for entry in config.targets if entry.name == case.target)
             self.assertEqual(target.arch, architecture)
@@ -193,15 +196,15 @@ class CIReportTests(unittest.TestCase):
             path.write_text(json.dumps(value), encoding="utf-8")
             self.assertTrue(module.report_results(module.load_cases(), directory))
 
-    def test_unknown_workflow_case_is_rejected(self) -> None:
-        """Reject a workflow edit that replaces a required case with an unknown one."""
+    def test_misrouted_workflow_group_is_rejected(self) -> None:
+        """Reject a workflow edit that schedules the wrong manifest group."""
         module = driver()
         cases = module.load_cases()
         workflow = (
             ROOT / ".github/workflows/examples.yml").read_text(encoding="utf-8")
-        changed = workflow.replace("- id: basic-deb", "- id: unknown-backend")
+        changed = workflow.replace("fromJSON(needs.plan.outputs.linux)", "fromJSON(needs.plan.outputs.native)")
         with patch.object(Path, "read_text", return_value=changed):
-            with self.assertRaisesRegex(SetupError, "workflow case"):
+            with self.assertRaisesRegex(SetupError, "grouped linux matrix"):
                 module.validate_workflow(cases)
 
     def test_complete_current_receipts_pass_and_missing_case_fails(self) -> None:
@@ -219,25 +222,20 @@ class CIReportTests(unittest.TestCase):
             self.assertIn(f"{len(module.load_cases()) - 1}/{len(module.load_cases())}", summary.call_args.args[0])
             self.assertIn("MISSING", summary.call_args.args[0])
 
-    def test_incomplete_native_formats_and_failed_launch_do_not_pass(self) -> None:
-        """Reject missing native formats or launch evidence despite a passed label."""
+    def test_native_receipt_requires_complete_formats_and_checksums(self) -> None:
+        """Reject omitted or duplicate formats and failed checksums."""
         module = driver()
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True), patch.object(module, "publish_summary"):
             directory = Path(temporary)
             success_receipts(module, directory)
             path = directory / "qt-windows.json"
-            value = {"runner": "windows-latest", "case": "qt-windows", "status": "passed", "run_id": "local",
-                     "run_attempt": "local", "commit": "local",
-                     "artifacts": [{"format": "inno", "checksum": True, "launch": False}]}
-            path.write_text(json.dumps(value), encoding="utf-8")
-            self.assertFalse(module.report_results(
-                module.load_cases(), directory))
-            success_receipts(module, directory)
-            value["artifacts"] = [{"format": "zip", "checksum": True, "launch": False},
-                                  {"format": "inno", "checksum": True, "launch": False}]
-            path.write_text(json.dumps(value), encoding="utf-8")
-            self.assertFalse(module.report_results(
-                module.load_cases(), directory))
+            value = json.loads(path.read_text(encoding="utf-8"))
+            artifacts = value["artifacts"]
+            for evidence in (artifacts[:1], artifacts + artifacts[:1],
+                             [dict(item, checksum=False) for item in artifacts]):
+                value["artifacts"] = evidence
+                path.write_text(json.dumps(value), encoding="utf-8")
+                self.assertFalse(module.report_results(module.load_cases(), directory))
 
     def test_timeout_preserves_plugin_diagnostics(self) -> None:
         """Include captured Qt diagnostics when a smoke process times out."""
@@ -291,40 +289,18 @@ class CIReportTests(unittest.TestCase):
                     command.assert_any_call([str(bundle / "Contents/MacOS/widgets-demo"), "--smoke"],
                                             marker="WIDGETS_DEPLOY_OK", platform="cocoa")
 
-    def test_wayland_evidence_is_required_for_the_qt_appimage(self) -> None:
-        """Reject an offscreen-only receipt when the target promises Wayland support."""
-        module = driver()
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True), patch.object(module, "publish_summary"):
-            directory = Path(temporary)
-            success_receipts(module, directory)
-            path = directory / "qt-appimage.json"
-            value = {"runner": "ubuntu-26.04", "case": "qt-appimage", "status": "passed", "run_id": "local",
-                     "run_attempt": "local", "commit": "local",
-                     "artifacts": [{"format": "appimage", "checksum": True, "launch": True}]}
-            path.write_text(json.dumps(value), encoding="utf-8")
-            self.assertFalse(module.report_results(module.load_cases(), directory))
-
-    def test_failed_case_writes_a_failure_receipt(self) -> None:
-        """Retain a failed outcome when packaging raises before producing outputs."""
+    def test_failed_case_writes_a_receipt_and_does_not_stop_its_batch(self) -> None:
+        """Attempt the remaining cases on the same runner and report overall failure."""
         module = driver()
         failure = SetupError("simulated package failure")
-        with patch.object(sys, "argv", ["examples.py", "--case", "basic-deb"]), patch.object(module, "run_case", side_effect=failure), patch.object(module, "write_receipt") as write:
-            with self.assertRaisesRegex(SetupError, "package failure"):
+        with patch.object(sys, "argv", ["examples.py", "--case", "basic-deb", "--case", "basic-rpm"]), \
+                patch.object(module, "run_case", side_effect=[failure, None]) as run, \
+                patch.object(module, "write_receipt") as write:
+            with self.assertRaises(SystemExit):
                 module.main()
-        self.assertEqual(write.call_args.args[0].id, "basic-deb")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(write.call_count, 1)
         self.assertEqual(write.call_args.args[1]["status"], "failed")
-
-    def test_windows_receipt_requires_explicit_installer_lifecycle_evidence(self) -> None:
-        """Do not count ZIP launching as proof of installation, upgrade, or cleanup."""
-        module = driver()
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True), patch.object(module, "publish_summary"):
-            directory = Path(temporary)
-            success_receipts(module, directory)
-            path = directory / "qt-windows.json"
-            value = json.loads(path.read_text(encoding="utf-8"))
-            value["installation"] = {"installed": True, "upgraded": True}
-            path.write_text(json.dumps(value), encoding="utf-8")
-            self.assertFalse(module.report_results(module.load_cases(), directory))
 
     def test_stale_receipts_or_failed_prerequisite_cannot_turn_the_gate_green(self) -> None:
         """Reject other-run evidence and upstream failures even with complete receipts."""

@@ -74,7 +74,8 @@ class MakeselfBackend(PackageBackend):
         """
         opts = ctx.target.options
         assert isinstance(opts, MakeselfOptions)
-        errors = list(native_check(ctx, ctx.target.platform or "Linux", (opts.tool, opts.interpreter)))
+        errors = list(native_check(ctx, ctx.target.platform or "Linux", (opts.tool, opts.interpreter),
+                                   linux_cross=True))
         if "{build}" not in str(opts.startup) and "{work}" not in str(opts.startup) and not ctx.resolve_path(opts.startup).is_file():
             errors.append(f"Installer startup script: {opts.startup}")
         return tuple(errors)

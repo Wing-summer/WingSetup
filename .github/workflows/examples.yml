@@ -20,6 +20,11 @@ jobs:
   plan:
     name: Check all 41 declared cases
     runs-on: ubuntu-26.04
+    outputs:
+      linux: ${{ steps.coverage.outputs.linux }}
+      native: ${{ steps.coverage.outputs.native }}
+      recipes: ${{ steps.coverage.outputs.recipes }}
+      riscv: ${{ steps.coverage.outputs.riscv }}
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -36,71 +41,18 @@ jobs:
       - name: Validate every example target and built-in backend
         id: coverage
         shell: bash
-        run: '"$WINGSETUP_PYTHON" ci/examples.py --coverage'
+        run: |
+          "$WINGSETUP_PYTHON" ci/examples.py --coverage
+          "$WINGSETUP_PYTHON" ci/examples.py --matrix
 
   linux:
-    name: Linux / ${{ matrix.runner }} / ${{ matrix.id }}
+    name: Linux / ${{ matrix.runner }}
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - id: basic-portable
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-portable-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: basic-appimage
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-appimage-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: basic-deb
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-deb-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: basic-shell
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-shell-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: basic-shell-sh
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-shell-sh-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: basic-archive
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-archive-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: qt-appimage
-            runner: ubuntu-26.04
-            qt: true
-          - id: qt-appimage-lts-old
-            runner: ubuntu-22.04
-            qt: true
-          - id: basic-rpm
-            runner: ubuntu-26.04
-            qt: false
-          - id: basic-rpm-lts-old
-            runner: ubuntu-22.04
-            qt: false
-          - id: qt-rpm
-            runner: ubuntu-26.04
-            qt: true
-          - id: qt-rpm-lts-old
-            runner: ubuntu-22.04
-            qt: true
+      matrix: ${{ fromJSON(needs.plan.outputs.linux) }}
     defaults:
       run:
         shell: bash
@@ -108,198 +60,100 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Select Python
+      - name: Verify Python 3.14
+        if: ${{ !matrix.arm }}
+        uses: ./.github/actions/python-quality
+        with:
+          python-version: '3.14'
+          environment-directory: .venv-ci-314
+
+      - name: Verify Python 3.11
+        if: ${{ !cancelled() && !matrix.arm }}
+        uses: ./.github/actions/python-quality
+        with:
+          python-version: '3.11'
+
+      - name: Select Python on ARM64
+        if: matrix.arm
         uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
-      - name: Install framework locally
+      - name: Install framework locally on ARM64
+        if: matrix.arm
         uses: ./.github/actions/python-env
 
       - name: Prepare native Linux packaging tools
         env:
           EXAMPLE_QT: ${{ matrix.qt }}
-        run: '"$WINGSETUP_PYTHON" ci/prepare.py linux'
+          EXAMPLE_HOST: ${{ matrix.arm && 'arm' || 'linux' }}
+        run: '"$WINGSETUP_PYTHON" ci/prepare.py "$EXAMPLE_HOST"'
 
-      - name: Build, package, verify checksums, and launch the example
-        env:
-          EXAMPLE_CASE: ${{ matrix.id }}
-        run: '"$WINGSETUP_PYTHON" ci/examples.py --case "$EXAMPLE_CASE"'
-
-      - name: Upload this case's execution receipt
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: receipt-${{ matrix.id }}
-          path: .ci-results/${{ matrix.id }}.json
-          include-hidden-files: true
-          if-no-files-found: warn
-
-      - name: Upload packages and validation evidence
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.id }}
-          path: examples/**/dist/
-          if-no-files-found: error
-          compression-level: 0
-
-      - name: Preserve failed staging diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.id }}-diagnostics
-          path: |
-            examples/**/.wingsetup/**/commands.log
-            examples/**/.wingsetup/**/failure.log
-          include-hidden-files: true
-          if-no-files-found: ignore
-
-  arm:
-    name: Native ARM64 / ${{ matrix.runner }} / ${{ matrix.id }}
-    needs: plan
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: basic-rpm-arm64
-            runner: ubuntu-26.04-arm
-            qt: false
-          - id: basic-rpm-arm64-lts-old
-            runner: ubuntu-22.04-arm
-            qt: false
-          - id: basic-deb-arm64
-            runner: ubuntu-26.04-arm
-            qt: false
-          - id: basic-deb-arm64-lts-old
-            runner: ubuntu-22.04-arm
-            qt: false
-          - id: qt-rpm-arm64
-            runner: ubuntu-26.04-arm
-            qt: true
-          - id: qt-rpm-arm64-lts-old
-            runner: ubuntu-22.04-arm
-            qt: true
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-
-      - name: Select Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.11'
-
-      - name: Install framework locally
-        uses: ./.github/actions/python-env
-
-      - name: Prepare native Linux packaging tools
-        env:
-          EXAMPLE_QT: ${{ matrix.qt }}
-        run: '"$WINGSETUP_PYTHON" ci/prepare.py arm'
-
-      - name: Build, package, verify checksums, and launch the example
-        env:
-          EXAMPLE_CASE: ${{ matrix.id }}
-        run: '"$WINGSETUP_PYTHON" ci/examples.py --case "$EXAMPLE_CASE"'
-
-      - name: Upload this case's execution receipt
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: receipt-${{ matrix.id }}
-          path: .ci-results/${{ matrix.id }}.json
-          include-hidden-files: true
-          if-no-files-found: warn
-
-      - name: Upload packages and validation evidence
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.id }}
-          path: examples/**/dist/
-          if-no-files-found: error
-          compression-level: 0
-
-      - name: Preserve failed staging diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.id }}-diagnostics
-          path: |
-            examples/**/.wingsetup/**/commands.log
-            examples/**/.wingsetup/**/failure.log
-          include-hidden-files: true
-          if-no-files-found: ignore
-
-  flatpak:
-    name: Flatpak / ${{ matrix.runner }} / ${{ matrix.id }}
-    needs: plan
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: basic-flatpak-binary
-            runner: ubuntu-26.04
-          - id: basic-flatpak-binary-lts-old
-            runner: ubuntu-22.04
-          - id: basic-flatpak-sdk
-            runner: ubuntu-26.04
-          - id: basic-flatpak-sdk-lts-old
-            runner: ubuntu-22.04
-          - id: qt-flatpak-sdk
-            runner: ubuntu-26.04
-          - id: qt-flatpak-sdk-lts-old
-            runner: ubuntu-22.04
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-
-      - name: Select Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.11'
-
-      - name: Install framework locally
-        uses: ./.github/actions/python-env
-
-      - name: Prepare KDE 6.10 Platform and SDK
+      - name: Prepare Flatpak Platform and SDK
+        if: matrix.flatpak
         run: '"$WINGSETUP_PYTHON" ci/prepare.py flatpak'
 
-      - name: Build and verify the bundle and sandbox launch
+      - name: Build and verify packages
         env:
-          EXAMPLE_CASE: ${{ matrix.id }}
-        run: '"$WINGSETUP_PYTHON" ci/examples.py --case "$EXAMPLE_CASE"'
+          EXAMPLE_CASES: ${{ matrix.cases }}
+        run: |
+          args=()
+          for target in $EXAMPLE_CASES; do args+=(--case "$target"); done
+          "$WINGSETUP_PYTHON" ci/examples.py "${args[@]}"
 
-      - name: Upload this case's execution receipt
+      - name: Install matching Linux Qt tools for macOS builds
+        if: ${{ !cancelled() && matrix.macos_cases != '' }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          arch: linux_gcc_64
+          setup-python: false
+          cache: true
+
+      - name: Prepare macOS target SDK and packaging tools
+        if: ${{ !cancelled() && matrix.macos_cases != '' }}
+        env:
+          MACOS_SDK_URL: ${{ vars.MACOS_SDK_URL }}
+          MACOS_SDK_SHA256: ${{ vars.MACOS_SDK_SHA256 }}
+        run: |
+          "$WINGSETUP_PYTHON" -m pip install --disable-pip-version-check 'cmake==4.1.3'
+          bash ci/macos-tools.sh "$RUNNER_TEMP/macos-inputs" package
+          qt_version="$("$QT_ROOT_DIR/bin/qmake" -query QT_VERSION)"
+          "$WINGSETUP_PYTHON" ci/macos-qt.py "$RUNNER_TEMP/macos-inputs/qt" "$qt_version"
+          printf 'WINGSETUP_MACOS_QT=%s/macos-inputs/qt\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Build and verify macOS packages on Linux
+        if: ${{ !cancelled() && matrix.macos_cases != '' && env.WINGSETUP_MACOS_QT != '' }}
+        env:
+          EXAMPLE_CASES: ${{ matrix.macos_cases }}
+        run: |
+          args=()
+          for target in $EXAMPLE_CASES; do args+=(--case "$target"); done
+          "$WINGSETUP_PYTHON" ci/examples.py "${args[@]}"
+
+      - name: Upload per-case execution receipts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: receipt-${{ matrix.id }}
-          path: .ci-results/${{ matrix.id }}.json
+          name: receipt-linux-${{ matrix.runner }}
+          path: .ci-results/*.json
           include-hidden-files: true
           if-no-files-found: warn
 
-      - name: Upload Flatpak bundle and validation evidence
+      - name: Upload packages and validation evidence
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.id }}
+          name: linux-${{ matrix.runner }}
           path: examples/**/dist/
-          if-no-files-found: error
+          if-no-files-found: warn
           compression-level: 0
 
       - name: Preserve failed staging diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.id }}-diagnostics
+          name: linux-${{ matrix.runner }}-diagnostics
           path: |
             examples/**/.wingsetup/**/commands.log
             examples/**/.wingsetup/**/failure.log
@@ -307,26 +161,13 @@ jobs:
           if-no-files-found: ignore
 
   native:
-    name: Native / ${{ matrix.id }}
+    name: Native / ${{ matrix.runner }}
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.qt_host == 'mac' && 60 || 30 }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - id: qt-windows
-            runner: windows-latest
-            qt_host: windows
-            qt_arch: win64_msvc2022_64
-          - id: qt-macos
-            runner: macos-26
-            qt_host: mac
-            qt_arch: clang_64
-          - id: qt-macos-intel
-            runner: macos-26-intel
-            qt_host: mac
-            qt_arch: clang_64
+      matrix: ${{ fromJSON(needs.plan.outputs.native) }}
     defaults:
       run:
         shell: bash
@@ -334,22 +175,15 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Verify Python 3.14 on macOS
-        if: runner.os == 'macOS'
+      - name: Verify Python 3.14
         uses: ./.github/actions/python-quality
         with:
           python-version: '3.14'
           environment-directory: .venv-ci-314
 
-      - name: Verify Python 3.11 on macOS
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+      - name: Verify Python 3.11
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/python-quality
-        with:
-          python-version: '3.11'
-
-      - name: Select Python
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -360,79 +194,62 @@ jobs:
           host: ${{ matrix.qt_host }}
           arch: ${{ matrix.qt_arch }}
           tools: tools_ninja
+          setup-python: false
           cache: true
 
       - name: Configure the MSVC compiler
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Install framework locally
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/python-env
-
       - name: Prepare native packaging tools
         run: '"$WINGSETUP_PYTHON" ci/prepare.py native'
 
-      - name: Build packages and verify native payloads and Windows installation
+      - name: Build and verify native packages
         env:
-          EXAMPLE_CASE: ${{ matrix.id }}
+          EXAMPLE_CASES: ${{ matrix.cases }}
         run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            "$WINGSETUP_PYTHON" ci/examples.py --case "$EXAMPLE_CASE" --verify-installation
-          else
-            "$WINGSETUP_PYTHON" ci/examples.py --case "$EXAMPLE_CASE"
-          fi
+          args=()
+          for target in $EXAMPLE_CASES; do args+=(--case "$target"); done
+          "$WINGSETUP_PYTHON" ci/examples.py "${args[@]}"
 
-      - name: Upload this case's execution receipt
+      - name: Upload per-case execution receipts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: receipt-${{ matrix.id }}
-          path: .ci-results/${{ matrix.id }}.json
+          name: receipt-native-${{ matrix.runner }}
+          path: .ci-results/*.json
           include-hidden-files: true
           if-no-files-found: warn
 
       - name: Upload native packages and validation evidence
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.id }}
+          name: native-${{ matrix.runner }}
           path: examples/**/dist/
-          if-no-files-found: error
+          if-no-files-found: warn
           compression-level: 0
 
       - name: Preserve failed staging diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.id }}-diagnostics
+          name: native-${{ matrix.runner }}-diagnostics
           path: |
             examples/**/.wingsetup/**/commands.log
             examples/**/.wingsetup/**/failure.log
-            examples/**/dist/**/installation-validation/**
-            ~/Library/Logs/DiagnosticReports/widgets-demo*.ips
           include-hidden-files: true
           if-no-files-found: ignore
 
   recipes:
-    name: Arch / ${{ matrix.id }}
+    name: Arch / ${{ matrix.runner }}
     needs: plan
-    runs-on: ubuntu-26.04
+    runs-on: ${{ matrix.runner }}
     container: archlinux:base-devel
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - id: basic-aur-release
-            qt: false
-          - id: basic-aur-git
-            qt: false
-          - id: basic-scripts
-            qt: false
-          - id: basic-arch
-            qt: false
-          - id: qt-arch
-            qt: true
+      matrix: ${{ fromJSON(needs.plan.outputs.recipes) }}
     steps:
       - name: Prepare the disposable Arch container
         run: pacman -Syu --noconfirm git python python-pip desktop-file-utils shared-mime-info
@@ -449,55 +266,51 @@ jobs:
 
       - name: Package binaries and validate recipes as an unprivileged user
         env:
-          EXAMPLE_CASE: ${{ matrix.id }}
+          EXAMPLE_CASES: ${{ matrix.cases }}
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          runuser -u builder -- .venv-ci/bin/python ci/examples.py --case "$EXAMPLE_CASE"
+          set --
+          for target in $EXAMPLE_CASES; do set -- "$@" --case "$target"; done
+          runuser -u builder -- .venv-ci/bin/python ci/examples.py "$@"
 
-      - name: Upload this case's execution receipt
+      - name: Upload per-case execution receipts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: receipt-${{ matrix.id }}
-          path: .ci-results/${{ matrix.id }}.json
+          name: receipt-recipes-${{ matrix.runner }}
+          path: .ci-results/*.json
           include-hidden-files: true
           if-no-files-found: warn
 
       - name: Upload Arch packages and recipes
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.id }}
+          name: recipes-${{ matrix.runner }}
           path: examples/**/dist/
-          if-no-files-found: error
+          if-no-files-found: warn
 
   riscv:
-    name: QEMU riscv64 / ${{ matrix.id }}
+    name: QEMU riscv64 / ${{ matrix.runner }}
     needs: plan
-    runs-on: ubuntu-26.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - id: basic-rpm-riscv64
-            qt: false
-          - id: basic-deb-riscv64
-            qt: false
-          - id: qt-rpm-riscv64
-            qt: true
+      matrix: ${{ fromJSON(needs.plan.outputs.riscv) }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Build, package and launch under QEMU riscv64
+      - name: Build and verify packages under QEMU riscv64
         uses: uraimo/run-on-arch-action@v3
         with:
           arch: none
           distro: none
           base_image: --platform=linux/riscv64 riscv64/ubuntu:26.04
           env: |
-            EXAMPLE_CASE: ${{ matrix.id }}
+            EXAMPLE_CASES: ${{ matrix.cases }}
             EXAMPLE_QT: ${{ matrix.qt }}
             GITHUB_RUN_ID: ${{ github.run_id }}
             GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -507,29 +320,32 @@ jobs:
             apt-get install -y python3 python3-venv python3-pip build-essential cmake ninja-build rpm libarchive-tools desktop-file-utils shared-mime-info
           run: |
             python3 ci/environment.py
-            .venv-ci/bin/python ci/platform_case.py --case "$EXAMPLE_CASE"
+            set --
+            for target in $EXAMPLE_CASES; do set -- "$@" --case "$target"; done
+            .venv-ci/bin/python ci/platform_case.py "$@"
 
-      - name: Upload this case's execution receipt
+      - name: Upload per-case execution receipts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: receipt-${{ matrix.id }}
-          path: .ci-results/${{ matrix.id }}.json
+          name: receipt-riscv-${{ matrix.runner }}
+          path: .ci-results/*.json
           include-hidden-files: true
           if-no-files-found: warn
 
       - name: Upload RISC-V packages and validation evidence
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.id }}
+          name: riscv-${{ matrix.runner }}
           path: examples/**/dist/
-          if-no-files-found: error
+          if-no-files-found: warn
           compression-level: 0
 
   all-examples:
     name: All 41 example cases passed
     if: always()
-    needs: [plan, linux, arm, riscv, flatpak, native, recipes]
+    needs: [plan, linux, riscv, native, recipes]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

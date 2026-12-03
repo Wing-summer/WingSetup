@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import platform
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,7 +60,10 @@ class ArchiveBackend(PackageBackend):
         """
         options = ctx.target.options
         assert isinstance(options, ArchiveOptions)
-        errors = list(native_check(ctx, ctx.target.platform, ("lipo", "ditto") if ctx.target.platform == "Darwin" else ()))
+        tools: tuple[str, ...] = ()
+        if ctx.target.platform == "Darwin":
+            tools = ("llvm-lipo", "bsdtar") if platform.system() == "Linux" else ("lipo", "ditto")
+        errors = list(native_check(ctx, ctx.target.platform, tools, linux_cross=True))
         if options.format == "zip" and ctx.target.platform != "Darwin":
             errors.append("Portable ZIP currently requires macOS; use Inno ZIP on Windows")
         return tuple(errors)
@@ -83,7 +87,8 @@ class ArchiveBackend(PackageBackend):
         if ctx.target.platform in {"Linux", "FreeBSD"}:
             validate_elf(entry, ctx.target.arch)
         elif ctx.target.platform == "Darwin":
-            slices = {normalize_arch(item) for item in ctx.run(["lipo", "-archs", str(entry)]).split()}
+            lipo = "llvm-lipo" if platform.system() == "Linux" else "lipo"
+            slices = {normalize_arch(item) for item in ctx.run([lipo, "-archs", str(entry)]).split()}
             required = {"aarch64", "x86_64"} if ctx.target.arch == "universal2" else {ctx.target.arch}
             if not required.issubset(slices):
                 raise SetupError("Archive Mach-O architectures do not match the target")
@@ -100,7 +105,9 @@ class ArchiveBackend(PackageBackend):
         options = ctx.target.options
         assert isinstance(options, ArchiveOptions)
         path = output_path(ctx, options.format)
-        if options.format == "zip":
+        if options.format == "zip" and platform.system() == "Linux":
+            ctx.run(["bsdtar", "-a", "-cf", str(path), "-C", str(ctx.deploy_dir), "."])
+        elif options.format == "zip":
             ctx.run(["ditto", "-c", "-k", "--sequesterRsrc", str(ctx.deploy_dir), str(path)])
         else:
             with tarfile.open(path, 'w:gz', compresslevel=6) as stream:

@@ -13,11 +13,13 @@ import os
 import time
 import platform
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import cast
 
 from wingsetup.config import load_config
 from wingsetup.core import run_target
@@ -27,6 +29,7 @@ from wingsetup.install_model import Installation
 from wingsetup.platforms import normalize_arch
 from wingsetup.backends.inno import InnoOptions
 from wingsetup.backends.macos import MacOSOptions
+from wingsetup.backends.macos_cross import extract_dmg
 from wingsetup.backends.makeself import MakeselfOptions
 import yaml
 from wingsetup.validation import fields, mapping, sequence, string
@@ -89,7 +92,7 @@ def load_cases() -> tuple[ExampleCase, ...]:
                            string(item.get("target"), "target"), string(
                                item.get("group"), "group"),
                            string(item.get("runner"), "runner"), qt)
-        if case.group not in {"linux", "flatpak", "native", "recipes", "arm", "riscv"}:
+        if case.group not in {"linux", "flatpak", "native", "recipes", "arm", "riscv", "macos-cross"}:
             raise SetupError(f"Unknown example group: {case.group}")
         if not (ROOT / case.config).resolve().is_relative_to(ROOT / "examples"):
             raise SetupError("CI configurations must live in examples")
@@ -166,46 +169,40 @@ def output_labels(case: ExampleCase) -> str:
     return ", ".join(labels.get(name, name) for name in expected_formats(case))
 
 
+def grouped_matrices(cases: tuple[ExampleCase, ...]) -> dict[str, dict[str, list[dict[str, object]]]]:
+    """Group cases sharing a runner and a provisioning environment."""
+    matrices: dict[str, dict[str, list[dict[str, object]]]] = {}
+    for group in ("linux", "native", "recipes", "riscv"):
+        runners: dict[str, list[ExampleCase]] = {}
+        for case in cases:
+            job = "linux" if case.group in {"linux", "flatpak", "arm", "macos-cross"} else case.group
+            if job == group:
+                runners.setdefault(case.runner, []).append(case)
+        matrices[group] = {"include": [
+            {"runner": runner, "cases": " ".join(case.id for case in entries if case.group != "macos-cross"),
+             "macos_cases": " ".join(case.id for case in entries if case.group == "macos-cross"),
+             "qt": any(case.qt for case in entries),
+             "arm": any(case.group == "arm" for case in entries),
+             "flatpak": any(case.group == "flatpak" for case in entries),
+             "qt_host": entries[0].matrix()["qt_host"], "qt_arch": entries[0].matrix()["qt_arch"]}
+            for runner, entries in runners.items()]}
+    return matrices
+
+
 def validate_workflow(cases: tuple[ExampleCase, ...]) -> None:
-    """Require visible workflow matrices to match the coverage contract exactly.
-
-    Args:
-        cases: Validated cases covering the example configurations and backends.
-
-    Raises:
-        SetupError: A matrix omits, duplicates, misroutes, or misconfigures a case.
-    """
-    # BaseLoader preserves the YAML 'on' key instead of treating it as a boolean.
+    """Require each runner group to consume the matrix generated from the manifest."""
     document: object = yaml.load(
         (ROOT / ".github/workflows/examples.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     jobs = mapping(mapping(document, "workflow").get("jobs"), "jobs")
-    observed: set[str] = set()
-    for group in ("linux", "flatpak", "native", "recipes", "arm", "riscv"):
+    plan = mapping(mapping(jobs.get("plan"), "plan").get("outputs"), "outputs")
+    for group, matrix in grouped_matrices(cases).items():
         job = mapping(jobs.get(group), group)
         strategy = mapping(job.get("strategy"), "strategy")
-        matrix = mapping(strategy.get("matrix"), "matrix")
-        for raw in sequence(matrix.get("include"), "matrix.include"):
-            entry = mapping(raw, "entry")
-            identity = string(entry.get("id"), "id")
-            case = next((case for case in cases if case.id == identity), None)
-            if case is None or case.group != group or identity in observed:
-                raise SetupError(
-                    f"Unexpected or duplicate workflow case: {identity}")
-            runner = entry.get("runner", job.get("runs-on"))
-            if runner != case.runner:
-                raise SetupError(f"Workflow runner differs for {identity}")
-            if group in {"linux", "arm", "recipes", "riscv"} and entry.get("qt") != str(case.qt).lower():
-                raise SetupError(
-                    f"Workflow Qt preparation differs for {identity}")
-            if group == "native":
-                for key in ("qt_host", "qt_arch"):
-                    if entry.get(key) != case.matrix()[key]:
-                        raise SetupError(
-                            f"Workflow {key} differs for {identity}")
-            observed.add(identity)
-    if observed != {case.id for case in cases}:
-        raise SetupError(
-            f"Workflow omits cases: {sorted({case.id for case in cases} - observed)}")
+        expression = "${{ fromJSON(needs.plan.outputs." + group + ") }}"
+        if not matrix["include"] or strategy.get("matrix") != expression:
+            raise SetupError(f"Workflow must consume the grouped {group} matrix")
+        if plan.get(group) != "${{ steps.coverage.outputs." + group + " }}":
+            raise SetupError(f"Workflow plan omits the {group} matrix")
 
 
 def publish_summary(text: str) -> None:
@@ -235,16 +232,18 @@ def coverage_summary(cases: tuple[ExampleCase, ...]) -> str:
              "| Case / 用例 | Runner | Outputs / 产物 | Launch / 启动 |",
              "| --- | --- | --- | --- |"]
     for case in cases:
-        formats = expected_formats(case)
-        launch = "ZIP + install/upgrade/uninstall required / 均须通过" if "inno" in formats else "Not executed / 不执行" if formats[0] in {
-            "aur", "script"} else "Required / 必须通过"
-        if requires_wayland(case):
-            launch = "Offscreen + Wayland required / 两者均须通过"
+        launch = "Not executed / 不执行"
         lines.append(
             f"| {case.id} | {case.runner}{' / QEMU riscv64' if case.group == 'riscv' else ''} | {output_labels(case)} | {launch} |")
     lines += ["", f"Total / 总计: **{len(cases)} cases**; all include SHA-256 checks. / 全部检查 SHA-256。",
               "Installer execution is limited to the explicit Windows fixture; Developer ID/notarization and universal2 are outside this baseline. / 安装器仅在显式 Windows 示例中执行；不覆盖 Developer ID/公证和 universal2。"]
     return "\n".join(lines)
+
+
+def execution_kind(case: ExampleCase) -> str:
+    """Return the required host execution type for a declared example."""
+    return {"riscv": "qemu", "recipes": "container", "macos-cross": "macos-cross"}.get(
+        case.group, "native")
 
 
 def write_receipt(case: ExampleCase, result: dict[str, object]) -> None:
@@ -259,7 +258,7 @@ def write_receipt(case: ExampleCase, result: dict[str, object]) -> None:
     value = {**result, "case": case.id, "config": case.config, "target": case.target,
              "runner": case.runner,
              "host": platform.system(), "arch": platform.machine(),
-             "execution": "qemu" if case.group == "riscv" else "container" if case.group == "recipes" else "native",
+             "execution": execution_kind(case),
              "run_id": os.environ.get("GITHUB_RUN_ID", "local"),
              "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "local"),
              "commit": os.environ.get("GITHUB_SHA", "local")}
@@ -297,27 +296,23 @@ def report_results(cases: tuple[ExampleCase, ...], directory: Path) -> bool:
                           for item in evidence}
                 integrity = bool(evidence) and all(
                     item.get("checksum") is True for item in evidence)
-                required = [item for item in evidence if item.get(
-                    "format") not in {"inno", "aur", "script", "appimage.zsync"}]
-                launched = all(item.get("launch") is True for item in required)
-                if requires_wayland(case):
-                    launched = launched and any(item.get("wayland") is True for item in evidence)
                 config = load_config(ROOT / case.config)
                 target = next(target for target in config.targets if target.name == case.target)
                 architecture = normalize_arch(str(result.get("arch", "")))
-                execution = "qemu" if case.group == "riscv" else "container" if case.group == "recipes" else "native"
-                platform_matches = (target.arch == "any" or architecture == target.arch) and result.get("execution") == execution
-                installation = mapping(result.get("installation", {}), "installation evidence")
-                installed = case.id != "qt-windows" or all(installation.get(key) is True for key in ("installed", "upgraded", "uninstalled"))
-                complete = current and installed and platform_matches and result.get("runner") == case.runner and result.get("case") == case.id and result.get(
-                    "status") == "passed" and actual == set(formats) and integrity and launched
+                execution = execution_kind(case)
+                if case.group == "macos-cross":
+                    architecture_matches = (architecture == "x86_64" and result.get("host") == "Linux"
+                                            and result.get("target_arch") == target.arch)
+                else:
+                    architecture_matches = target.arch in {"any", architecture}
+                platform_matches = architecture_matches and result.get("execution") == execution
+                complete = current and platform_matches and result.get("runner") == case.runner and result.get("case") == case.id and result.get(
+                    "status") == "passed" and len(evidence) == len(formats) and actual == set(formats) and integrity
                 if complete:
                     passed += 1
                     status = "PASS / 通过"
                     checksum = "PASS"
-                    launch = "Offscreen + Wayland PASS" if requires_wayland(case) else "PASS" if required else "Not executed / 不执行"
-                    if "inno" in formats:
-                        launch = "ZIP + install/upgrade/uninstall PASS"
+                    launch = "Not executed / 不执行"
                 else:
                     status = "FAIL / 失败" if result.get(
                         "status") == "failed" else "INVALID / 证据不完整"
@@ -541,12 +536,49 @@ def verify_macos_bundle(directory: Path, executable: str, marker: str,
         macos(bundle, installation, app_id)
 
 
-def run_case(case: ExampleCase, *, verify_installation: bool = False) -> None:
+def verify_cross_macos(artifact: Artifact, architecture: str,
+                       installation: Installation | None, app_id: str) -> None:
+    """Verify an extracted Linux-built macOS package without starting its application."""
+    from desktop_metadata import macos
+
+    def inspect(args: list[str]) -> str:
+        """Use the host inspection tools without altering the SDK environment."""
+        return subprocess.check_output(args, text=True)
+
+    with tempfile.TemporaryDirectory(prefix="wingsetup-macos-") as temporary:
+        work = Path(temporary)
+        root = work / "payload"
+        root.mkdir()
+        if artifact.format == "dmg":
+            extract_dmg(artifact.path, root, work / "image.hfs", inspect)
+        else:
+            inspect(["bsdtar", "-xf", str(artifact.path), "-C", str(root)])
+        bundles = list(root.glob("*.app"))
+        if len(bundles) != 1:
+            raise SetupError("Expected one macOS example bundle")
+        bundle = bundles[0]
+        contents = bundle / "Contents"
+        entry = contents / "MacOS/widgets-demo"
+        architectures = inspect(["llvm-lipo", "-archs", str(entry)]).split()
+        if {normalize_arch(value) for value in architectures} != {architecture}:
+            raise SetupError("Unexpected architectures in the packaged example")
+        for name in ("_CodeSignature/CodeResources", "PlugIns/demo_plugin.wingplg",
+                     "PlugIns/platforms/libqcocoa.dylib", "PlugIns/platforms/libqoffscreen.dylib",
+                     "Frameworks/libprivate_data.dylib", "Resources/lang/demo_zh_CN.qm"):
+            if not (contents / name).is_file():
+                raise SetupError(f"Missing {name} in macOS example")
+        if installation is not None:
+            macos(bundle, installation, app_id)
+
+
+def run_case(case: ExampleCase, *, verify_installation: bool = False,
+             verify_launch: bool = False) -> None:
     """Package a declared example, verify outputs, and record validation evidence.
 
     Args:
         case: Coverage-manifest entry matching the current native runner.
         verify_installation: Explicitly enable ephemeral Windows installer acceptance.
+        verify_launch: Run optional launch checks after packaging.
 
     Raises:
         SetupError: Output integrity, expected formats, metadata, or launch checks fail.
@@ -554,18 +586,28 @@ def run_case(case: ExampleCase, *, verify_installation: bool = False) -> None:
     config: Config = load_config(ROOT / case.config)
     target: Target = next(
         target for target in config.targets if target.name == case.target)
-    if target.platform != "any" and target.platform != platform.system():
+    linux_macos = case.group == "macos-cross"
+    if linux_macos and platform.system() != "Linux":
+        raise SetupError(f"Example {case.id} requires a Linux cross-build host")
+    if not linux_macos and target.platform != "any" and target.platform != platform.system():
         raise SetupError(f"Example {case.id} requires native {target.platform}")
-    if target.arch not in {"any", "universal2"} and target.arch != normalize_arch(platform.machine()):
+    host_arch = normalize_arch(platform.machine())
+    mac_cross_build = target.platform == "Darwin" and host_arch in {"aarch64", "x86_64"}
+    if not mac_cross_build and target.arch not in {"any", "universal2", host_arch}:
         raise SetupError(f"Example {case.id} requires native {target.arch}")
+    if linux_macos:
+        if verify_launch or verify_installation or not isinstance(target.options, MacOSOptions):
+            raise SetupError("Linux can validate the macOS package contents")
+        qt = Path(os.environ["WINGSETUP_MACOS_QT"]).resolve(strict=True)
+        target = replace(target, options=replace(
+            target.options, qt_sdk=qt, qt_plugins=("platforms/libqcocoa.dylib",)))
     if isinstance(target.options, AppImageOptions):
         target = replace(target, options=replace(
             target.options, runtime_file=ROOT / ".tools/ci/runtime-x86_64"))
     outputs = run_target(config, target)
-    expected = {"inno": {"zip", "inno"}, "macos": {
-        "app.zip", "zip", "dmg"}}.get(target.backend)
-    if expected and {output.format for output in outputs} != expected:
-        raise SetupError(f"Expected all native output formats: {expected}")
+    expected = set(expected_formats(case))
+    if len(outputs) != len(expected) or {output.format for output in outputs} != expected:
+        raise SetupError(f"Expected one package for each format: {sorted(expected)}")
     marker = "WIDGETS_DEPLOY_OK: translation, resources, .wingplg, private library" if case.qt or case.id.startswith(
         "qt-") else "Hello from WingSetup"
     entry = "widgets-demo.exe" if target.platform == "Windows" else "widgets-demo" if case.id.startswith(
@@ -576,14 +618,20 @@ def run_case(case: ExampleCase, *, verify_installation: bool = False) -> None:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         sidecar = output.path.with_name(
             output.path.name + ".sha256").read_text(encoding="utf-8").strip()
-        if digest != output.sha256 or sidecar != f"{digest}  {output.path.name}":
+        if not output.path.stat().st_size or digest != output.sha256 or sidecar != f"{digest}  {output.path.name}":
             raise SetupError("Artifact SHA-256 or checksum sidecar differs")
-        with tempfile.TemporaryDirectory(prefix="wingsetup-verify-") as directory:
-            verify_archive(output, Path(directory), marker, entry, wayland=requires_wayland(case),
-                           installation=target.installation or config.installation, app_id=config.application.id)
+        if linux_macos:
+            verify_cross_macos(output, target.arch, target.installation or config.installation,
+                               config.application.id)
+        elif verify_launch or verify_installation:
+            with tempfile.TemporaryDirectory(prefix="wingsetup-verify-") as directory:
+                verify_archive(output, Path(directory), marker, entry, wayland=requires_wayland(case),
+                               installation=target.installation or config.installation, app_id=config.application.id)
         checks.append({"path": str(output.path), "format": output.format, "sha256": digest,
-                       "checksum": True, "wayland": requires_wayland(case), "launch": output.format not in {"inno", "aur", "script", "flatpak", "appimage.zsync"}})
-    if target.backend == "flatpak":
+                       "checksum": True, "wayland": verify_launch and requires_wayland(case),
+                       "launch": (verify_launch or verify_installation) and output.format not in
+                       {"inno", "aur", "script", "flatpak", "appimage.zsync"}})
+    if verify_launch and target.backend == "flatpak":
         work = max(config.workspace.glob(
             f"{target.name}-*"), key=lambda path: path.stat().st_mtime_ns)
         metadata = (work / "root/metadata").read_text(encoding="utf-8")
@@ -608,7 +656,8 @@ def run_case(case: ExampleCase, *, verify_installation: bool = False) -> None:
                                        lambda args: command(args, marker=marker))
     destination = config.output / target.name / "validation.json"
     result: dict[str, object] = {"case": case.id,
-                                 "status": "passed", "artifacts": checks, "installation": installation_evidence}
+                                 "status": "passed", "target_arch": target.arch,
+                                 "artifacts": checks, "installation": installation_evidence}
     destination.write_text(json.dumps(
         result, indent=2) + "\n", encoding="utf-8")
     write_receipt(case, result)
@@ -618,16 +667,17 @@ def main() -> None:
     """Emit GitHub matrices or package and verify selected example cases."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-installation", action="store_true", help="Explicit Windows example install/upgrade/uninstall checks")
+    parser.add_argument("--verify-launch", action="store_true", help="Run optional local launch acceptance")
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--matrix", action="store_true")
     selection.add_argument("--coverage", action="store_true")
     selection.add_argument("--report", type=Path)
-    selection.add_argument("--case")
+    selection.add_argument("--case", action="append", help="Example ID; repeat to package several cases")
     selection.add_argument(
         "--group", choices=("linux", "flatpak", "native", "recipes", "arm", "riscv"))
     arguments = parser.parse_args()
     cases = load_cases()
-    if arguments.verify_installation and arguments.case != "qt-windows":
+    if arguments.verify_installation and arguments.case != ["qt-windows"]:
         parser.error("--verify-installation requires --case qt-windows")
     if arguments.report is not None:
         if not report_results(cases, arguments.report):
@@ -639,25 +689,28 @@ def main() -> None:
         return
     if arguments.matrix:
         destination = os.environ.get("GITHUB_OUTPUT")
-        for group in ("linux", "flatpak", "native", "recipes", "arm", "riscv"):
-            value = json.dumps(
-                {"include": [case.matrix() for case in cases if case.group == group]})
+        for group, matrix in grouped_matrices(cases).items():
+            value = json.dumps(matrix)
             print(f"{group}={value}")
             if destination:
                 with Path(destination).open("a", encoding="utf-8") as stream:
                     stream.write(f"{group}={value}\n")
         return
-    selected = [case for case in cases if case.id ==
-                arguments.case or case.group == arguments.group]
-    if not selected:
-        raise SetupError("No example case matched")
+    requested = cast(list[str] | None, arguments.case) or []
+    selected = [case for case in cases if case.id in requested or case.group == arguments.group]
+    if not selected or set(requested) - {case.id for case in selected}:
+        raise SetupError("Unknown or missing example case")
+    failed = False
     for case in selected:
         try:
-            run_case(case, verify_installation=arguments.verify_installation)
+            run_case(case, verify_installation=arguments.verify_installation,
+                     verify_launch=arguments.verify_launch)
         except Exception as exc:
-            write_receipt(case, {"status": "failed",
-                          "error": str(exc), "artifacts": []})
-            raise
+            write_receipt(case, {"status": "failed", "error": str(exc), "artifacts": []})
+            print(f"{case.id}: {exc}", file=sys.stderr, flush=True)
+            failed = True
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

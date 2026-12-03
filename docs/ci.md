@@ -2,10 +2,10 @@
 
 ## 分层 / Layers
 
-- `.github/workflows/ci.yml` 在 Linux、Windows 上运行 Python 3.11/3.14 单元与 strict 检查。
-  / Runs unit and strict checks on Linux and Windows with Python 3.11/3.14.
-- `.github/workflows/examples.yml` 执行打包矩阵，macOS 原生任务在打包前运行同样的 Python 检查。
-  / Runs the packaging matrix. Native macOS jobs run the same Python checks before packaging.
+- `.github/workflows/ci.yml` 提供手动运行的 Python 检查。
+  / Provides manually dispatched Python checks.
+- `.github/workflows/examples.yml` 按 runner 批量执行 Python 检查、打包与产物校验。
+  / Runs Python checks, packaging, and artifact verification on grouped runners.
 - `action.yml`：把框架装入 .venv-ci，运行一个目标，输出包、校验文件和报告路径。
   / Install the framework in .venv-ci, run one target and return bundle/checksum/report paths.
 - `.github/workflows/package.yml`：可复用 workflow_call，分别 checkout 应用与框架，准备 Qt/MSVC，
@@ -80,14 +80,10 @@ pin reviewed commit SHAs.
 
 ## runner、权限与凭据 / Runners, permissions and credentials
 
-原生打包必须选择对应 OS；Linux 上的模拟命令测试不等于 Windows/macOS 构建。
-macos-latest 当前是 arm64；Intel 可显式选择 macos-26-intel，
-不能仅凭 latest 假定架构。参见 [GitHub runner 表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
+Windows 原生打包使用 Windows runner。macOS 示例使用 Linux 上的 Darwin SDK、目标 Qt 框架和 LLVM 工具进行真实的交叉构建。
 
-Native packaging requires the corresponding OS. Mocked commands on Linux do not
-validate Windows/macOS builds. macos-latest currently denotes arm64; Intel can use
-explicit macos-26-intel labels. Do not infer architecture from
-latest alone. See [GitHub's runner table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Native Windows packaging uses a Windows runner. The macOS fixture cross-builds
+on Linux using a Darwin SDK, target Qt frameworks, and LLVM tools.
 
 默认权限 contents: read，不自动发布 release 或推送 AUR；安装器只在显式 Windows 示例验收中执行。带签名凭据的 job
 只应运行可信 ref；keychain 由应用 bootstrap 或受控 runner 准备。框架只读取签名身份和
@@ -113,16 +109,16 @@ executable trees does not guarantee that downloaded files retain permissions.
 Linux 原生打包和 Flatpak 用例分别覆盖最新 LTS Ubuntu 26.04 与最老仍受标准支持的
 LTS Ubuntu 22.04。此选择依据 [Ubuntu 生命周期](https://ubuntu.com/about/release-cycle)，
 固定 runner 标签便于审阅；LTS 支持到期或新 LTS 发布后应更新清单与矩阵。
-macOS 分别使用 `macos-26` Apple Silicon arm64 和 `macos-26-intel` x86_64 原生 runner。
-每种架构只分配一个任务，依次运行 Python 3.14、3.11 检查，以及打包、签名校验和归档启动。
+Ubuntu 26.04 的 x86_64 runner 在同一任务中额外构建并验证 macOS ARM64 和 x86_64 示例。两种架构复用 CMake 4.1.3、`ci/macos-tools.sh` 准备的 SDK 和包工具，以及 `ci/macos-qt.py` 下载的目标 Qt。
 
 Native Linux and Flatpak cases run on both the newest LTS, Ubuntu 26.04, and the
 oldest LTS under standard support, Ubuntu 22.04, following the
 [Ubuntu lifecycle](https://ubuntu.com/about/release-cycle). Explicit runner labels
 make the policy reviewable; update the manifest and matrices when support expires
-or a new LTS arrives. macOS uses separate native `macos-26` Apple Silicon arm64 and
-`macos-26-intel` x86_64 runners. One job per architecture runs the Python 3.14 and
-3.11 checks, then packages, verifies signatures, and launches from the archives.
+or a new LTS arrives. The x86_64 Ubuntu 26.04 runner also builds, packages, and
+inspects the ARM64 and x86_64 macOS examples. Both architectures share CMake
+4.1.3, the SDK and package tools from `ci/macos-tools.sh`, and the target Qt
+from `ci/macos-qt.py`.
 
 Linux Qt 示例使用各 Ubuntu 仓库的 Qt 开发包、Linguist、SVG 和 Wayland 模块，
 不向 Ubuntu 22.04 注入新 glibc 基线的 Qt 官方二进制。参见
@@ -159,37 +155,19 @@ built-in backends, then publishes the planned coverage table. See [.github/READM
 | Linux aarch64 原生 / native | Ubuntu 22.04-arm / 26.04-arm：basic deb/RPM、Qt Widgets RPM / basic deb/RPM, Qt Widgets RPM |
 | Linux riscv64 / QEMU | Ubuntu 26.04 用户空间：basic deb/RPM、Qt Widgets RPM / Ubuntu 26.04 userspace: basic deb/RPM, Qt Widgets RPM |
 
-每个包都检查 SHA-256 和 sidecar；可启动载荷从生成包解出后运行，AppImage 使用无 FUSE
-启动，Flatpak 从构建树运行且不安装。macOS 的 ZIP 用 ditto 保留链接，DMG 只读挂载，
-两者都通过原生 Cocoa 平台启动，并检查退出状态。
-Windows Inno 除 ZIP 启动外，通过显式入口验证安装、升级、卸载；执行记录必须包含三项结果。
-AUR 只验证配方及 .SRCINFO，不抓取模板仓库或编译 .pkg.tar.zst。
+自动用例要求生成每种预期格式，并检查文件和 SHA-256 sidecar。macOS 后端检查
+Mach-O 架构及签名。可用 `ci/examples.py --case <id> --verify-launch` 单独做启动验收。
 
-Each artifact is checked against SHA-256 and its sidecar. Launchable payloads run
-after extraction; AppImage uses FUSE-free launching and Flatpak runs from its build
-tree without installation. macOS ZIP extraction preserves links with ditto and
-DMGs mount read-only. Both launch through the native Cocoa platform and must exit
-successfully. Windows Inno additionally uses an explicit install/upgrade/uninstall acceptance entry;
-receipts must include all three results as well as ZIP launch evidence.
-AUR checks recipe contents and .SRCINFO without fetching template repositories
-or building .pkg.tar.zst packages.
+Automated cases require each expected format and check output files against
+their SHA-256 sidecars. The macOS backend verifies Mach-O architecture and
+signatures. Use `ci/examples.py --case <id> --verify-launch` for an explicit launch check.
 
-Qt 启动测试移除宿主 Qt 插件和库环境变量，并从 PATH 排除 Qt SDK，检查翻译、资源、
-动态插件及私有库。每个目标输出 validation.json，成功仅表示所记录的检查完成。
-凭据相关的 Developer ID、公证以及 universal2 不属于公共 CI 的实际运行矩阵。
-
-Qt launch tests remove host Qt plugin/library overrides and exclude the Qt SDK
-from PATH, then verify translations, resources, dynamic plugins, and private
-libraries. Each target emits validation.json recording completed checks. Developer
-ID signing, notarization, and universal2 are outside the public
-CI execution matrix.
-
-Python 环境由 `ci/environment.py` 准备。默认使用 `.venv-ci`，macOS 的 Python 3.14 检查
+Python 环境由 `ci/environment.py` 准备。默认使用 `.venv-ci`，同一 runner 上的 Python 3.14 检查
 使用独立的 `.venv-ci-314`。Linux 工具由
 `ci/tools.json` 中列出的上游地址下载到 `.tools/ci`，每次准备时刷新。本地可执行
 `python ci/prepare.py linux --tools-only`，不会安装系统依赖。
 
-`ci/environment.py` prepares `.venv-ci` by default. macOS Python 3.14 checks use a
+`ci/environment.py` prepares `.venv-ci` by default. Python 3.14 checks on shared runners use a
 separate `.venv-ci-314`. Each Linux tool preparation downloads fresh copies into `.tools/ci`
 from the upstream URLs in `ci/tools.json`. Locally, `python ci/prepare.py linux --tools-only` prepares downloads
 without installing system dependencies.
@@ -197,12 +175,12 @@ without installing system dependencies.
 ## 最终验收检查 / Final acceptance check
 
 示例工作流最后的 `all-examples` job 收集每个用例上传的小型执行记录，Summary 逐项
-显示状态、产物格式、SHA-256 和启动结果。缺失、失败、记录过期或产物格式不全均失败；
+显示状态、产物格式及 SHA-256。缺失、失败、记录过期或产物格式不全均失败；
 只有本次 run/attempt/commit 的 41/41 用例及其前置任务全部成功才通过。该 job
 不下载所有大型安装包，也不根据“配置存在”推断测试通过。可将其加入分支保护。
 
 The example workflow's final `all-examples` job collects small execution receipts
-and summarizes each case's status, output formats, SHA-256 checks, and launches.
+and summarizes each case's status, output formats, and SHA-256 checks.
 Missing, failed, stale, or incomplete evidence fails acceptance. Only 41/41 cases
 from the current run/attempt/commit, together with successful prerequisite jobs,
 pass. The job does not download every large package or infer success from the
@@ -213,17 +191,6 @@ presence of configuration. It can serve as a required branch-protection check.
 Receipt collection uses filtering and merging from
 [actions/download-artifact](https://github.com/actions/download-artifact). Remote
 execution is still required to validate the workflow end to end.
-
-Qt AppImage 现在同时要求 offscreen 和实际 Wayland 启动。Linux CI 显式准备 qtwayland
-模块和 headless Weston，使用独立运行目录及私有 socket；任何 Wayland 启动失败或
-执行记录缺少 wayland=true，最终汇总均失败。它验证 Wayland 客户端启动，不等同于所有
-GPU、桌面合成器或输入法的兼容性矩阵。
-
-Qt AppImage now requires both offscreen and actual Wayland launches. Linux CI
-prepares the distro Qt Wayland module and headless Weston, using a private runtime
-directory and socket. A failed launch or missing wayland=true evidence fails
-final aggregation. This verifies Wayland client startup rather than every GPU,
-desktop compositor, or input-method combination.
 
 Ubuntu 22.04 的 SVG 开发包为 `libqt6svg6-dev`，26.04 使用 `qt6-svg-dev`；
 准备脚本读取 runner 的 `/etc/os-release` 选择包名。22.04 的插件随 `libqt6svg6` 提供，
@@ -258,15 +225,12 @@ and `lupdate`, rejecting installations with CMake imports but missing executable
 ## 多架构与原生二进制包 / Multiple architectures and native binary packages
 
 当前共 41 个独立用例：linux 18、flatpak 6、native 3、recipes 5、arm 6、riscv 3。
-Arch 组同时包含真实 `.pkg.tar.zst` 和 AUR/脚本配方；只有后者不启动程序。
-RPM 查询包内架构，Arch 检查 `.PKGINFO` 并运行 `pacman -Qip`，两者都解包启动并检查校验值。
-Qt 系统包依赖发行版 Qt，不把它们描述为脱离系统依赖的 AppImage。
+Arch 组同时包含真实 `.pkg.tar.zst` 和 AUR/脚本配方，一次准备容器后完成所有目标。
+RISC-V 组共用一个 QEMU 客体。相同版本和架构的 Ubuntu runner 共用依赖准备步骤。
 
-There are 41 independent cases: 18 linux, six flatpak, three native, five recipes,
-six arm, and three riscv. The Arch group contains real `.pkg.tar.zst` binaries and
-AUR/script recipes; only recipes omit launching. RPM queries package architecture;
-Arch checks `.PKGINFO` and runs `pacman -Qip`. Both extract, launch, and verify
-checksums. Qt system packages depend on distro Qt and are not standalone AppImages.
+The Arch group builds binary packages and exports recipes after provisioning
+one container. The RISC-V group shares one QEMU guest. Cases on the same Ubuntu
+release and architecture share provisioning steps.
 
 ARM 使用 `ubuntu-22.04-arm`、`ubuntu-26.04-arm` 原生 runner，不下载 x86 AppImage 工具。
 RISC-V 使用 `uraimo/run-on-arch-action@v3` 和 `riscv64/ubuntu:26.04` 用户空间；
@@ -283,11 +247,11 @@ or desktop-driver testing. Additional AppImage/Flatpak architectures are outside
 this matrix.
 
 执行记录必须匹配实际架构和 native/container/qemu 类型；Summary 对 RISC-V 标明 QEMU。
-缺少任一架构或任一产物的启动证据，最终汇总失败。新增环境需由远端 Actions 实际执行
+缺少任一架构、产物格式或校验记录，最终汇总失败。新增环境需由远端 Actions 实际执行
 后才能确认为通过；本地静态检查与模拟测试不代替跨架构验证。
 
 Receipts must match the actual architecture and native/container/qemu execution
-kind; summaries mark RISC-V as QEMU. Missing architecture cases or required launches
+kind; summaries mark RISC-V as QEMU. Missing architecture cases, artifact formats, or checksums
 fail the final gate. Actual remote Actions execution is required before claiming
 new environments pass; local static and mocked tests do not replace cross-architecture evidence.
 
