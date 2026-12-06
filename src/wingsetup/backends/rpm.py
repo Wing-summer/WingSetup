@@ -115,14 +115,17 @@ class RpmBackend(PackageBackend):
         top = ctx.work / "rpmbuild"
         for name in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
             (top / name).mkdir(parents=True, exist_ok=True)
-        # Enumerate files rather than owning shared directories such as /usr/bin.
+        # Own empty payload directories explicitly without claiming shared parents.
         files: list[str] = []
         for path in sorted(ctx.deploy_dir.rglob("*")):
-            if path.is_file() or path.is_symlink():
-                relative = "/" + path.relative_to(ctx.deploy_dir).as_posix()
-                if any(char in relative for char in ('"', "\\", "\n", "\r")):
-                    raise SetupError(f"Unsupported RPM payload pathname: {relative}")
-                files.append('"' + rpm_text(relative) + '"')
+            empty_directory = not path.is_symlink() and path.is_dir() and not any(path.iterdir())
+            if not (empty_directory or path.is_file() or path.is_symlink()):
+                continue
+            relative = "/" + path.relative_to(ctx.deploy_dir).as_posix()
+            if any(char in relative for char in ('"', "\\", "\n", "\r")):
+                raise SetupError(f"Unsupported RPM payload pathname: {relative}")
+            directive = "%dir " if empty_directory else ""
+            files.append(f'{directive}"{rpm_text(relative)}"')
         lines = ["%global debug_package %{nil}", "%global __os_install_post %{nil}",
                  f"Name: {opts.package_name}", f"Version: {app.version}", f"Release: {opts.release}",
                  f"Summary: {rpm_text(app.summary)}", f"License: {rpm_text(app.license)}",

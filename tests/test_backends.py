@@ -197,11 +197,14 @@ targets:
             ctx.config, application=dataclasses.replace(ctx.config.application, summary="literal %{macro}")))
         backend = RpmBackend()
         backend.deploy(ctx, ProjectHooks())
+        (ctx.app_dir / "empty").mkdir()
         output = backend.package(ctx)[0]
         spec = (ctx.work / "rpmbuild/SPECS/demo.spec").read_text(encoding="utf-8")
         self.assertIn("Summary: literal %%{macro}", spec)
         self.assertIn("Requires: libc.so.6()(64bit)", spec)
         self.assertIn('"/usr/bin/demo"', spec)
+        self.assertIn('%dir "/usr/bin/empty"', spec)
+        self.assertNotIn('%dir "/usr/bin"', spec)
         self.assertNotIn('\n"/usr"\n', spec)
         self.assertEqual(output.format, "rpm")
         self.assertTrue(output.path.with_name(output.path.name + ".sha256").is_file())
@@ -358,8 +361,11 @@ targets:
         self.assertEqual(ctx.app_dir, ctx.deploy_dir)
         backend = InnoBackend()
         backend.deploy(ctx, ProjectHooks())
+        (ctx.app_dir / "empty").mkdir()
         result = backend.package(ctx)
         self.assertEqual([item.format for item in result], ["zip", "inno"])
+        with zipfile.ZipFile(result[0].path) as archive:
+            self.assertTrue(archive.getinfo("empty/").is_dir())
         self.assertEqual(self.runner.commands[0][0], "windeployqt")
         with self.assertRaises(SetupError):
             validate_pe(self.root / "demo.exe", "aarch64")

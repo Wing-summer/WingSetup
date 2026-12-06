@@ -219,7 +219,8 @@ class InnoBackend(PackageBackend):
                 output = output_path(ctx, "zip")
                 with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
                     for path in sorted(ctx.deploy_dir.rglob("*")):
-                        if path.is_file():
+                        empty_directory = not path.is_symlink() and path.is_dir() and not any(path.iterdir())
+                        if path.is_file() or empty_directory:
                             archive.write(path, path.relative_to(ctx.deploy_dir))
                 result.append(artifact(ctx, output, "zip"))
                 continue
