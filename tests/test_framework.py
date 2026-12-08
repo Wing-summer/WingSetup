@@ -427,6 +427,28 @@ class FrameworkTests(unittest.TestCase):
         with self.assertRaises(SetupError):
             ctx.copy(self.path.parent, "assets")
 
+    @unittest.skipIf(__import__("os").name == "nt", "Symlink permissions vary on Windows runners")
+    def test_copy_preserves_relative_bundle_links(self) -> None:
+        """Preserve signed bundle links and reject links outside the source."""
+        ctx = self.context(0)
+        source = self.root / "bundle"
+        resources = source / "Resources"
+        resources.mkdir(parents=True)
+        executables = source / "MacOS"
+        executables.mkdir()
+        (executables / "lang").symlink_to("../Resources", target_is_directory=True)
+        ctx.copy(source, "preserved", preserve_symlinks=True)
+        self.assertEqual((ctx.deploy_dir / "preserved/MacOS/lang").readlink(), Path("../Resources"))
+
+        ctx.copy(source, "regular")
+        copied = ctx.deploy_dir / "regular/MacOS/lang"
+        self.assertTrue(copied.is_dir())
+        self.assertFalse(copied.is_symlink())
+
+        (executables / "outside").symlink_to("../../..", target_is_directory=True)
+        with self.assertRaisesRegex(SetupError, "unsafe symlink"):
+            ctx.copy(source, "unsafe", preserve_symlinks=True)
+
     def test_relative_tool_path(self) -> None:
         """Resolve explicit tool paths relative to their YAML configuration."""
         self.path.write_text(self.path.read_text().replace(

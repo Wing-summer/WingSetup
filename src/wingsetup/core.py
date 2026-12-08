@@ -245,7 +245,8 @@ class BuildContext:
             expanded.append(arg)
         return self.runner.run(expanded, cwd=cwd or self.source_dir, env=env)
 
-    def copy(self, source: Path, destination: str, *, exclude: tuple[str, ...] = ()) -> None:
+    def copy(self, source: Path, destination: str, *, exclude: tuple[str, ...] = (),
+             preserve_symlinks: bool = False) -> None:
         """Copy content into the deployment tree.
 
         Copy content into the deployment tree while rejecting escaping destinations.
@@ -256,6 +257,7 @@ class BuildContext:
             destination: Relative copy destination inside the selected deployment
                 location.
             exclude: Source-relative patterns omitted from a recursive directory copy.
+            preserve_symlinks: Keep relative links confined to the copied source directory.
 
         Raises:
             SetupError: The source is missing or the destination escapes the tree or
@@ -275,7 +277,13 @@ class BuildContext:
         if dest.is_dir() and any(p.is_symlink() for p in dest.rglob("*")):
             raise SetupError(f"Copy destination contains symlinks: {dest}")
         if source.is_dir():
-            # Dereference source symlinks, so deployment cannot retain external links.
+            if preserve_symlinks:
+                source_root = source.resolve()
+                for path in source.rglob("*"):
+                    if (path.is_symlink() and (path.readlink().is_absolute()
+                                               or not path.resolve().is_relative_to(source_root))):
+                        raise SetupError(f"Copy source contains an unsafe symlink: {path}")
+
             def ignored(directory: str, names: list[str]) -> set[str]:
                 """Select source children omitted from the current recursive copy.
 
@@ -287,7 +295,8 @@ class BuildContext:
                     Child names matching the resource-relative exclusion patterns.
                 """
                 return {name for name in names if matches((Path(directory) / name).relative_to(source).as_posix(), exclude)}
-            shutil.copytree(source, dest, dirs_exist_ok=True, ignore=ignored if exclude else None)
+            shutil.copytree(source, dest, dirs_exist_ok=True, symlinks=preserve_symlinks,
+                            ignore=ignored if exclude else None)
         else:
             shutil.copy2(source, dest)
         console.write(f"    COPIED {destination} ({console.elapsed(started)})", "detail")

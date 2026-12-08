@@ -80,7 +80,7 @@ class ArchiveBackend(PackageBackend):
         if options.payload is None:
             ctx.copy_app(ctx.executable, ctx.executable_name)
         else:
-            ctx.copy(options.payload, '.')
+            ctx.copy(options.payload, '.', preserve_symlinks=ctx.target.platform == "Darwin")
         deploy_resources(ctx)
         hooks.deploy(ctx)
         entry = ctx.app_dir / ctx.executable_name

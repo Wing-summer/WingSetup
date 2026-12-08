@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,7 +97,7 @@ class MakeselfBackend(PackageBackend):
         """
         opts = ctx.target.options
         assert isinstance(opts, MakeselfOptions)
-        ctx.copy(opts.payload, ".")
+        ctx.copy(opts.payload, ".", preserve_symlinks=ctx.target.platform == "Darwin")
         deploy_resources(ctx)
         hooks.deploy(ctx)
         startup = ctx.deploy_dir / "_wingsetup-install.sh"
@@ -120,7 +121,16 @@ class MakeselfBackend(PackageBackend):
         opts = ctx.target.options
         assert isinstance(opts, MakeselfOptions)
         output = output_path(ctx, opts.suffix)
-        ctx.run([opts.tool, "--sha256", str(ctx.deploy_dir), str(output),
+        empty_directories = sorted(
+            path.relative_to(ctx.deploy_dir) for path in ctx.deploy_dir.rglob("*")
+            if not path.is_symlink() and path.is_dir() and not any(path.iterdir()))
+        args = [opts.tool, "--sha256"]
+        if empty_directories:
+            # Makeself's link-count heuristic misses empty directories on some filesystems.
+            listing = ctx.deploy_dir.parent / "makeself-empty-directories"
+            listing.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in empty_directories))
+            args.extend(("--tar-extra", f"--null --files-from=../{listing.name}"))
+        ctx.run([*args, str(ctx.deploy_dir), str(output),
                  ctx.config.application.name, opts.interpreter, "./_wingsetup-install.sh"])
         output.chmod(0o755)
         return (artifact(ctx, output, "makeself"),)
