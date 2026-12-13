@@ -10,6 +10,7 @@ import tarfile
 from dataclasses import dataclass, replace
 import platform
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ..core import BuildContext, PackageBackend, ProjectHooks, artifact, tool_missing
 from ..model import Artifact, BackendOptions, SetupError
@@ -50,6 +51,28 @@ def parse_options(data: dict[str, object], paths: ConfigPaths) -> AurOptions:
     return AurOptions(paths.resolve(string(data.get("recipe"), "recipe"), "recipe"), flag)
 
 
+def validate_srcinfo(root: Path, text: str) -> None:
+    """Check the metadata and explicitly referenced packaging files."""
+    entries: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition(" = ")
+        if not separator or not key or not value or any(char.isspace() for char in key):
+            raise SetupError(f"Invalid .SRCINFO line: {line}")
+        entries.setdefault(key, []).append(value)
+    for key in ("pkgbase", "pkgname", "pkgver", "pkgrel", "arch"):
+        if key not in entries:
+            raise SetupError(f"Missing {key} in .SRCINFO")
+
+    for key in ("install", "changelog"):
+        for path in entries.get(key, ()):
+            support = root / path
+            if not support.resolve().is_relative_to(root.resolve()) or not support.is_file():
+                raise SetupError(f".SRCINFO references missing or external {key} file: {path}")
+
+
 class AurBackend(PackageBackend):
     """Emit project-owned PKGBUILD recipes; never compile or publish them here."""
 
@@ -68,8 +91,11 @@ class AurBackend(PackageBackend):
         missing = list(tool_missing("bash"))
         if opts.generate_srcinfo:
             missing.extend(tool_missing("makepkg"))
-        if not (ctx.resolve_path(opts.recipe) / "PKGBUILD").is_file():
+        recipe = ctx.resolve_path(opts.recipe)
+        if not (recipe / "PKGBUILD").is_file():
             missing.append(f"AUR recipe directory containing PKGBUILD: {opts.recipe}")
+        if not opts.generate_srcinfo and not (recipe / ".SRCINFO").is_file():
+            missing.append(f"AUR recipe directory containing .SRCINFO: {opts.recipe}")
         return tuple(missing)
 
     def build(self, ctx: BuildContext, hooks: ProjectHooks) -> None:
@@ -98,20 +124,30 @@ class AurBackend(PackageBackend):
         """
         opts = ctx.target.options
         assert isinstance(opts, AurOptions)
-        ctx.copy(opts.recipe, ".")
+        ctx.copy(opts.recipe, ".", exclude=(".git", ".hg", ".svn"),
+                 preserve_symlinks=True)
         # Compiled common resources do not belong in an AUR recipe.
         for rule in ctx.target.resources:
             if not rule.platforms or (ctx.target.platform if ctx.target.platform != "any" else platform.system()) in rule.platforms:
                 ctx.copy(rule.source, rule.destination, exclude=rule.exclude)
         hooks.deploy(ctx)
         ctx.run(["bash", "-n", str(ctx.deploy_dir / "PKGBUILD")])
+        srcinfo = ctx.deploy_dir / ".SRCINFO"
         if opts.generate_srcinfo:
-            info = ctx.run(["makepkg", "--printsrcinfo"], cwd=ctx.deploy_dir)
-            if not info.strip():
-                raise SetupError("makepkg produced empty .SRCINFO")
-            (ctx.deploy_dir / ".SRCINFO").write_text(info, encoding="utf-8")
-        elif not (ctx.deploy_dir / ".SRCINFO").is_file():
-            raise SetupError("Supply .SRCINFO or enable generate_srcinfo")
+            # CommandRunner combines diagnostics with stdout. Keep makepkg's
+            # metadata stream separate so warnings cannot enter the recipe.
+            with TemporaryDirectory(prefix="aur-srcinfo-", dir=ctx.work) as temporary:
+                metadata = Path(temporary) / "stdout"
+                ctx.run(["bash", "-c", 'exec makepkg --printsrcinfo > "$1"',
+                         "makepkg-srcinfo", str(metadata)], cwd=ctx.deploy_dir)
+                info = metadata.read_text(encoding="utf-8")
+                validate_srcinfo(ctx.deploy_dir, info)
+                srcinfo.unlink(missing_ok=True)
+                srcinfo.write_text(info, encoding="utf-8")
+        else:
+            if not srcinfo.is_file():
+                raise SetupError("Supply .SRCINFO or enable generate_srcinfo")
+            validate_srcinfo(ctx.deploy_dir, srcinfo.read_text(encoding="utf-8"))
 
     def package(self, ctx: BuildContext) -> tuple[Artifact, ...]:
         """Archive the staged AUR recipe without building or publishing it.
@@ -122,6 +158,10 @@ class AurBackend(PackageBackend):
         Returns:
             Completed output artifacts in the requested generation order.
         """
+        srcinfo = ctx.deploy_dir / ".SRCINFO"
+        if not (ctx.deploy_dir / "PKGBUILD").is_file() or not srcinfo.is_file():
+            raise SetupError("The staged AUR recipe must contain PKGBUILD and .SRCINFO")
+        validate_srcinfo(ctx.deploy_dir, srcinfo.read_text(encoding="utf-8"))
         output = output_path(ctx, "aur.tar.gz")
         with tarfile.open(output, "w:gz") as archive:
             archive.add(ctx.deploy_dir, arcname=".")

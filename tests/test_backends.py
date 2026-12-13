@@ -10,6 +10,7 @@ import dataclasses
 import json
 import os
 import plistlib
+import tarfile
 import zipfile
 import tempfile
 import unittest
@@ -71,8 +72,12 @@ class NativeRunner(CommandRunner):
             output.write_bytes(b"rpm fixture")
         if args[0] == "makepkg" and "--config" in args:
             (cwd / "packages/demo.pkg.tar.zst").write_bytes(b"arch fixture")
-        if args[0] == "makepkg":
-            return "pkgbase = demo\n\tpkgver = 1.0\npkgname = demo\n"
+        if tuple(args[:2]) == ("bash", "-c") and "--printsrcinfo" in args[2]:
+            Path(args[-1]).write_text(
+                "pkgbase = demo\n\tpkgver = 1.0\n\tpkgrel = 1\n"
+                "\tarch = any\n\tinstall = demo.install\n\tconflicts = demo-git\n"
+                "pkgname = demo\n", encoding="utf-8")
+            return "makepkg warning on stderr\n"
         if args[0] in ("dpkg-deb", "ditto", "hdiutil"):
             Path(args[-1]).write_bytes(b"package")
         if args[0] == "ISCC.exe":
@@ -274,17 +279,56 @@ targets:
         """Export recipes without executing host commands or project compilation."""
         recipe = self.root / "recipe"
         recipe.mkdir()
-        (recipe / "PKGBUILD").write_text("pkgname=demo\npkgver=1.0\npkgrel=1\n")
+        (recipe / "PKGBUILD").write_text(
+            "# Maintainer: Example\npkgname=demo\npkgver=1.0\npkgrel=1\narch=(any)\n")
+        (recipe / "demo.install").write_text("post_install() { :; }\n")
+        (recipe / ".git").mkdir()
+        (recipe / ".git/config").write_text("must not be packaged")
         ctx = self.context("aur", "      recipe: recipe\n")
         project = dataclasses.replace(ctx.config.project, commands=(("must-not-run",),))
         config = dataclasses.replace(ctx.config, project=project)
         with patch.object(AurBackend, "check", return_value=()), patch.object(ProjectHooks, "build", side_effect=AssertionError("host build")):
             result = run_target(config, ctx.target, self.runner)
         self.assertEqual(result[0].kind, "recipe")
-        self.assertTrue(any(command[0] == "makepkg" for command in self.runner.commands))
+        self.assertTrue(any("--printsrcinfo" in " ".join(command)
+                            for command in self.runner.commands))
         self.assertFalse(any(command[0] == "must-not-run" for command in self.runner.commands))
+        with tarfile.open(result[0].path) as archive:
+            self.assertEqual(set(archive.getnames()),
+                             {".", "./PKGBUILD", "./.SRCINFO", "./demo.install"})
+            pkgbuild = archive.extractfile("./PKGBUILD")
+            assert pkgbuild is not None
+            self.assertEqual(pkgbuild.read(), (recipe / "PKGBUILD").read_bytes())
+            srcinfo = archive.extractfile("./.SRCINFO")
+            assert srcinfo is not None
+            metadata = srcinfo.read()
+            self.assertIn(b"install = demo.install", metadata)
+            self.assertIn(b"conflicts = demo-git", metadata)
+            self.assertNotIn(b"warning", metadata)
         reports = list(config.workspace.glob("*/artifacts.json"))
         self.assertEqual(json.loads(reports[0].read_text())[0]["kind"], "recipe")
+
+    def test_aur_export_preserves_provided_srcinfo_and_requires_install_file(self) -> None:
+        """Do not regenerate trusted metadata when configured to preserve it."""
+        recipe = self.root / "recipe"
+        recipe.mkdir()
+        (recipe / "PKGBUILD").write_text("pkgname=demo\npkgver=1.0\npkgrel=1\narch=(any)\n")
+        metadata = ("pkgbase = demo\n\tpkgver = 1.0\n\tpkgrel = 1\n"
+                    "\tarch = any\n\tinstall = demo.install\n\npkgname = demo\n")
+        (recipe / ".SRCINFO").write_bytes(metadata.encode("utf-8"))
+        ctx = self.context("aur", "      recipe: recipe\n      generate_srcinfo: false\n")
+        backend = AurBackend()
+        with self.assertRaisesRegex(SetupError, "demo.install"):
+            backend.deploy(ctx, ProjectHooks())
+        (recipe / "demo.install").touch()
+        backend.deploy(ctx, ProjectHooks())
+        output, = backend.package(ctx)
+        with tarfile.open(output.path) as archive:
+            srcinfo = archive.extractfile("./.SRCINFO")
+            assert srcinfo is not None
+            self.assertEqual(srcinfo.read(), metadata.encode("utf-8"))
+        self.assertFalse(any("--printsrcinfo" in " ".join(command)
+                             for command in self.runner.commands))
 
     def test_declared_tools_skip_host_build_for_recipes_and_sdk(self) -> None:
         """Check target tools while skipping irrelevant host compiler requirements."""

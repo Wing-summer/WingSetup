@@ -209,11 +209,16 @@ wingsetup run -c examples/basic/extended.yml --target aur-release --target scrip
 | makeself | payload、startup、tool、suffix（run/sh）、interpreter（sh/bash，默认 sh / defaults to sh） |
 | script | recipe、entry（默认 install.sh / defaults to install.sh） |
 
-AUR 的 generate_srcinfo=false 要求 recipe 已含 .SRCINFO；配方必须可信。Inno 项目模板支持
+AUR 归档原样保留 PKGBUILD 和配方附件，不打入版本控制目录。默认将 makepkg 的标准输出
+写入 .SRCINFO，诊断只进入日志；generate_srcinfo=false 时使用已有 .SRCINFO。
+配方必须可信；其中声明的 install 和 changelog 文件必须随配方提供。Inno 项目模板支持
 @PAYLOAD@、@APP_ID@、@APP_NAME@、@VERSION@、@EXECUTABLE@。macOS 的 extra_executables
 相对 .app 根目录；其他路径相对 YAML。签名环境变量缺失会失败，而不是静默输出未签名包。
 
-AUR generate_srcinfo=false requires an existing .SRCINFO in the trusted recipe.
+AUR archives preserve the PKGBUILD and supporting files and omit version-control metadata.
+By default makepkg's stdout becomes .SRCINFO and diagnostics go only to the log.
+With generate_srcinfo=false the trusted recipe must already contain .SRCINFO.
+Files referenced by install and changelog must accompany the recipe.
 Inno project templates support @PAYLOAD@, @APP_ID@, @APP_NAME@, @VERSION@ and
 @EXECUTABLE@. macOS extra_executables are relative to the .app root; other paths
 are relative to YAML. Missing signing variables fail instead of silently emitting
